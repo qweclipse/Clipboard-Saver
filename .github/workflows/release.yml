@@ -1,0 +1,51 @@
+name: Windows release artifacts
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags:
+      - 'v*'
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify version tag
+        shell: pwsh
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") {
+            throw 'The tag must match VERSION.'
+          }
+      - name: Install verified Inno Setup 6.7.3
+        shell: pwsh
+        run: |
+          $innoDir = Join-Path $env:RUNNER_TEMP 'inno-6.7.3'
+          $innoSetup = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.3.exe'
+          $source = 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe'
+          Invoke-WebRequest -Uri $source -OutFile $innoSetup
+          $digest = (Get-FileHash -LiteralPath $innoSetup -Algorithm SHA256).Hash
+          if ($digest -ne '9C73C3BAE7ED48D44112A0F48E66742C00090BDB5BEF71D9D3C056C66E97B732') {
+            throw 'Inno Setup checksum did not match.'
+          }
+          $arguments = @('/CURRENTUSER','/PORTABLE=1','/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',
+            ('/DIR="{0}"' -f $innoDir))
+          $tool = Start-Process -FilePath $innoSetup -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
+          $iscc = Join-Path $innoDir ISCC.exe
+          if ($tool.ExitCode -or !(Test-Path -LiteralPath $iscc)) { throw 'Inno Setup failed.' }
+          "CLIPBOARDSAVER_ISCC=$iscc" >> $env:GITHUB_ENV
+      - name: Package x64
+        shell: pwsh
+        run: ./scripts/package-release.ps1 -Iscc $env:CLIPBOARDSAVER_ISCC
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ClipboardSaver-release-x64
+          path: dist/*
+          if-no-files-found: error

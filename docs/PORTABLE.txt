@@ -1,0 +1,11 @@
+Clipboard Saver for Windows x64
+
+Extract the entire ZIP to a writable local folder and run ClipboardSaver.exe.
+ClipboardSaver.ini enables portable settings. Keep this file next to the EXE.
+If the folder is read-only, the application uses the user's local data folder.
+The export folder can be changed independently in Settings.
+
+For an update, exit from the tray, back up the portable folder, verify the
+download's SHA-256 and extract it separately. Replace ClipboardSaver.exe and
+the included notices. Keep your existing INI and accompanying data. Check
+the save folder and keyboard shortcuts before using the new version.

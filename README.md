@@ -1,0 +1,36 @@
+# Clipboard Saver
+
+<img src="resources/icons/clipboard.svg" alt="Clipboard Saver" width="36">
+
+[Русский](README.ru.md) · [Downloads](https://github.com/qweclipse/Clipboard-Saver/releases)
+
+[![Latest release](https://img.shields.io/github/v/release/qweclipse/Clipboard-Saver)](https://github.com/qweclipse/Clipboard-Saver/releases)
+[![Windows workflow](https://github.com/qweclipse/Clipboard-Saver/actions/workflows/release.yml/badge.svg)](https://github.com/qweclipse/Clipboard-Saver/actions/workflows/release.yml)
+[![MIT license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+![Windows x64](https://img.shields.io/badge/platform-Windows%20x64-blue)
+![C++20](https://img.shields.io/badge/C%2B%2B-20-blue)
+
+Clipboard Saver is a lightweight Windows tray utility that browses the system clipboard history and saves images as PNG and text as UTF-8.
+
+![Clipboard Saver history](docs/design/release-1.2.1/history-light-ru.png)
+
+## Install or run portable
+
+Download `ClipboardSaver-Setup-x64.exe` or `ClipboardSaver-Portable-x64.zip` from GitHub Releases and compare it with `SHA256SUMS.txt`. Setup installs for the current user. The portable version runs after extraction into a writable local folder. Its settings travel with `ClipboardSaver.ini`. Release builds are unsigned. [Download](https://github.com/qweclipse/Clipboard-Saver/releases) · [Installation guide](docs/INSTALL.md)
+
+Windows 10 1809 or later on x64 is required. Windows 11 x64 is a target platform. See the [test report](docs/TEST_REPORT.md) for platforms and scenarios actually checked. Enable Windows clipboard history to browse previous items.
+
+## Everyday use
+
+- Press `Ctrl+Shift+V` to open compact history. It can copy and paste into the previous window, copy only, or just select. The main window has its own setting. If the original focus is lost, use `Ctrl+V` manually.
+- Use `Ctrl+S` to save a selected item, or `Ctrl+Alt+S` to save the current clipboard item. Exports can use date folders and names such as `2026-11-29_16-42-15.png` or `2026-11-29_16-42-15.txt`.
+- Hover to preview a card, or double-click to open a separate viewer. Zoom and pan images or select part of a text preview. Set the compact window's size, position and resize lock under Interface.
+- Search and star items, switch export modes in the tray, or enable the optional Win+V replacement. The interface supports English and Russian, with light, dark and system themes.
+
+## Performance and privacy
+
+The native Win32 app uses event-driven processing. In the 1.2.0 baseline, lightweight fixture idle working set was 9.11 MiB. See the [performance report](docs/PERFORMANCE.md) for comparisons and test conditions.
+
+Clipboard Saver uses Windows history without keeping a separate permanent content history. Exports and optional technical logs stay on the device. Network requests occur only when you request an update check or download. [Update workflow](docs/UPDATES.md) · [Security](SECURITY.md) · [Known limitations](docs/KNOWN_LIMITATIONS.md)
+
+Build from source with Visual Studio 2022 and CMake. [Build instructions](docs/BUILD.md) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)

@@ -1,0 +1,157 @@
+
+#include "core.h"
+#include <fstream>
+#include <iostream>
+#include <cstring>
+#include <thread>
+
+using namespace cs;
+namespace {
+struct Unavailable {};
+void expect(bool success, const char* why) {
+    if (!success) throw std::runtime_error(why);
+}
+class IsolatedClipboard {
+    HWINSTA original = GetProcessWindowStation();
+    HDESK originalDesktop = GetThreadDesktop(GetCurrentThreadId());
+    HWINSTA station{};
+    HDESK desk{};
+public:
+    std::wstring name = L"ClipboardSaver.QA." + std::to_wstring(GetCurrentProcessId());
+    HWND window{};
+    IsolatedClipboard() {
+        // This is a separate window station. A separate desktop alone shares the user's clipboard.
+        station = CreateWindowStationW(name.c_str(), 0, GENERIC_ALL, nullptr);
+        if (!station) {
+            if (GetLastError() == ERROR_ACCESS_DENIED) throw Unavailable{};
+            fail(L"Create isolated window station");
+        }
+        if (!SetProcessWindowStation(station)) fail(L"Attach isolated window station");
+        desk = CreateDesktopW(L"QA", nullptr, nullptr, 0, GENERIC_ALL, nullptr);
+        if (!desk || !SetThreadDesktop(desk)) fail(L"Create isolated desktop");
+        wchar_t actual[256]{};
+        if (!GetUserObjectInformationW(GetProcessWindowStation(), UOI_NAME, actual, sizeof actual, nullptr) ||
+            name != actual) throw Error(L"Refusing to change the interactive clipboard.");
+        window = CreateWindowW(L"STATIC", L"Private test owner", WS_POPUP, 0, 0, 5, 5,
+                               nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        if (!window) fail(L"Private clipboard window");
+    }
+    ~IsolatedClipboard() {
+        if (window) DestroyWindow(window);
+        SetThreadDesktop(originalDesktop);
+        if (desk) CloseDesktop(desk);
+        SetProcessWindowStation(original);
+        if (station) CloseWindowStation(station);
+    }
+};
+
+struct Open {
+    explicit Open(HWND owner) {
+        for (int attempt = 0; attempt < 20; ++attempt) {
+            if (OpenClipboard(owner)) return;
+            Sleep(20);
+        }
+        fail(L"Open private clipboard");
+    }
+    ~Open() { CloseClipboard(); }
+};
+void put(UINT format, const void* source, size_t size) {
+    HGLOBAL value = GlobalAlloc(GMEM_MOVEABLE, size);
+    if (!value) throw std::bad_alloc();
+    void* locked = GlobalLock(value);
+    if (!locked) {
+        GlobalFree(value);
+        fail(L"Lock test data");
+    }
+    std::memcpy(locked, source, size);
+    GlobalUnlock(value);
+    if (!SetClipboardData(format, value)) {
+        GlobalFree(value);
+        fail(L"Write private clipboard");
+    }
+}
+void putText(HWND owner, const std::wstring& text, int policy = -1) {
+    Open clipboard(owner);
+    expect(EmptyClipboard() != FALSE, "clear private clipboard");
+    put(CF_UNICODETEXT, text.c_str(), (text.size() + 1) * sizeof(wchar_t));
+    if (policy == 0 || policy == 1) {
+        DWORD flag = policy;
+        put(RegisterClipboardFormatW(L"CanIncludeInClipboardHistory"), &flag, sizeof flag);
+    } else if (policy == 2) {
+        DWORD flag = 1;
+        put(RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing"), &flag, sizeof flag);
+    }
+}
+void bitmap(HWND owner) {
+    Open clipboard(owner);
+    expect(EmptyClipboard() != FALSE, "clear private clipboard");
+    auto bitmap = CreateBitmap(3, 2, 1, 32, nullptr);
+    if (!bitmap) fail(L"Create CF_BITMAP");
+    if (!SetClipboardData(CF_BITMAP, bitmap)) {
+        DeleteObject(bitmap);
+        fail(L"Write CF_BITMAP");
+    }
+}
+void clipboardCore(HWND owner) {
+    auto s = Settings::defaults();
+    s.text = true;
+    const std::wstring text = L"Тест — șină 😀\r\nline 2";
+    putText(owner, text);
+    const auto seq = GetClipboardSequenceNumber();
+    auto current = currentClipboard(owner, seq, false, s);
+    expect(current.status == ClipResult::Ready && current.payload.text == text, "text capture");
+    expect(GetClipboardSequenceNumber() == seq, "manual read changed clipboard");
+    expect(currentClipboard(owner, seq, true, Settings::defaults()).status == ClipResult::Unsupported,
+           "auto text must be off by default");
+    {
+        Open clipboard(owner);
+        std::atomic_bool busy{};
+        std::thread reader([&] { busy = currentClipboard(nullptr, seq, false, s).status == ClipResult::Busy; });
+        reader.join();
+        expect(busy, "blocked clipboard not reported busy");
+    }
+    putText(owner, text, 0);
+    expect(currentClipboard(owner, seq, true, s).status == ClipResult::Changed, "old sequence read new data");
+    expect(currentClipboard(owner, GetClipboardSequenceNumber(), true, s).status == ClipResult::Excluded,
+           "CanIncludeInClipboardHistory=0 not honored");
+    putText(owner, text, 2);
+    expect(currentClipboard(owner, GetClipboardSequenceNumber(), true, s).status == ClipResult::Excluded,
+           "ExcludeClipboardContentFromMonitorProcessing not honored");
+    expect(currentClipboard(owner, GetClipboardSequenceNumber(), false, s).status == ClipResult::Ready,
+           "manual save should permit explicit copy");
+    putText(owner, text, 1);
+    expect(currentClipboard(owner, GetClipboardSequenceNumber(), true, s).status == ClipResult::Ready,
+           "CanIncludeInClipboardHistory=1 not honored");
+    for (int i = 0; i < 50; ++i) putText(owner, L"sequence " + std::to_wstring(i));
+    expect(currentClipboard(owner, GetClipboardSequenceNumber(), true, s).payload.text == L"sequence 49",
+           "rapid clipboard updates returned stale value");
+    bitmap(owner);
+    current = currentClipboard(owner, GetClipboardSequenceNumber(), true, s);
+    expect(current.status == ClipResult::Ready && current.payload.dib, "CF_BITMAP synthesis failed");
+    auto factory = imagingFactory();
+    auto image = decodeImage(factory.Get(), current.payload);
+    UINT w{}, h{};
+    check(image->GetSize(&w, &h), L"CF_BITMAP dimensions");
+    expect(w == 3 && h == 2, "CF_BITMAP dimensions");
+    std::cout << "isolation text lock exclusions sequence burst CF_BITMAP: PASS\n";
+}
+}
+int main() {
+    try {
+        IsolatedClipboard space;
+        auto hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        if (FAILED(hr)) return 1;
+        try { clipboardCore(space.window); }
+        catch (...) { CoUninitialize(); throw; }
+        CoUninitialize();
+    } catch (const Unavailable&) {
+        std::cerr << "SKIP: Windows denied creation of a private window station. No clipboard writes made.\n";
+        return 77;
+    } catch (const Error& error) {
+        std::cerr << utf8(error.message) << '\n';
+        return 1;
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

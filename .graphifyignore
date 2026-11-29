@@ -1,0 +1,6 @@
+
+build/
+app/
+.agent/
+docs/design/
+logs/

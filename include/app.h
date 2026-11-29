@@ -1,0 +1,210 @@
+
+#pragma once
+#include "worker.h"
+#include "diagnostics.h"
+#include "scroll.h"
+#include "viewer.h"
+#include "updates.h"
+#include <commctrl.h>
+#include <shellapi.h>
+#include <map>
+#include <set>
+
+namespace cs {
+#ifdef CS_UI_FIXTURE
+inline constexpr wchar_t mainClass[] = L"ClipboardSaver.UiFixture";
+#else
+inline constexpr wchar_t mainClass[] = L"ClipboardSaver.MainWindow";
+#endif
+inline constexpr UINT openExisting = WM_APP + 20;
+inline constexpr UINT trayMessage = WM_APP + 21;
+inline constexpr UINT historyTimer = 1;
+inline constexpr UINT viewTimer = 2;
+inline constexpr UINT historyTimeout = 4;
+inline constexpr UINT scrollTimer = 5, hoverTimer = 6, closeTimer = 7, copyTimer = 8, pasteTimer = 9;
+inline constexpr UINT stopForInstall = WM_APP+25, previewLeave = WM_APP+26, updateReady = WM_APP+27, trayGone = WM_APP+28;
+inline constexpr UINT resourceIcon = 100;
+
+enum Control {
+    Manual = 101, Automatic, SearchBox, Refresh, SettingsButton, List, Status, SystemSettings,
+    All = 120, Images, Text, Favorites, Recent,
+    Save = 150, SaveAs, Reveal, Copy, Favorite, Remove, SaveOther, SaveAsOther, ViewItem, CopyAndPaste,
+    TrayOpen = 170, TrayCompact, TrayPause, TrayFolder, TrayExit, TrayToggle, TrayUpdates, Scrollbar = 180
+};
+
+struct Palette {
+    COLORREF back, paper, ink, muted, border, accent, selected, accentText;
+    COLORREF sidebar, placeholder, hover, pressed;
+    static Palette resolve(int theme);
+};
+enum class Glyph { Clipboard, Cloud, Refresh, Search, Settings, Grid, Image, Text, Favorite, Star, Recent, Info,
+                   Menu, Check, Down, Save, Folder, Diagnostics, Download, Exit, Pause, Toggle, Open, Help };
+void putText(HDC dc, std::wstring_view value, RECT bounds, UINT flags, COLORREF color);
+void fill(HDC dc, RECT bounds, COLORREF color);
+void rounded(HDC dc, RECT bounds, int radius, COLORREF brush, COLORREF pen);
+void drawIcon(HDC dc, Glyph glyph, int x, int y, int size, COLORREF color);
+HBITMAP iconBitmap(Glyph glyph,int size,COLORREF color);
+int measureText(HFONT font, std::wstring_view value);
+bool hovered(HWND window);
+RECT cardBounds(RECT row, UINT dpi);
+RECT cardAction(RECT card, UINT dpi, int action);
+HWND control(HWND host, const wchar_t* cls, const wchar_t* label, DWORD style, int id, DWORD ex = 0);
+std::wstring controlText(HWND window);
+void moveControl(HWND parent, int id, int x, int y, int width, int height, UINT dpi,bool redraw=true);
+HFONT uiFont(UINT dpi, bool bold = false, int points = 10);
+
+struct PasteTarget {
+    HWND window{}, focus{};
+    DWORD thread{}, process{};
+    bool valid() const;
+    static PasteTarget capture(HWND hwnd);
+};
+RECT fitWindow(RECT area,POINT position,int width,int height);
+
+struct Row {
+    Item item;
+    std::wstring snippet;
+    std::optional<Preview> preview;
+    bool details{}, requested{}, searched{}, matched{}, previewFailed{}, previewDeferred{};
+    unsigned width{}, height{};
+    ULONGLONG lastUsed{};
+};
+class App {
+    HWND window{}, list{}, edit{}, status{}, scrollbar{}, tray{};
+    HWND settingsWindow{};
+    UINT dpi = 96, taskbarCreated{};
+    HFONT font{}, bold{};
+    HBRUSH pane{}, backBrush{};
+    Palette palette{};
+    RECT regular{}, resizeStart{};
+    bool resizing{}, selectingClipboard{};
+    PasteTarget pasteTarget;
+    struct PendingPaste { PasteTarget target; DWORD sequence{}; ULONGLONG deadline{}; } pasteJob;
+    HWINEVENTHOOK pasteWatch{};
+    HICON icon{};
+    bool compact{}, trayAdded{}, paused{}, historyDirty{}, listing{}, menuOpen{}, quitting{}, systemLink{};
+    bool historyAvailable = false;
+    bool memoryWarning{}, portableFallback{};
+    int category = All;
+    std::atomic_uint viewVersion{};
+    DWORD observed{};
+    std::atomic_uint generation{0};
+    HHOOK hook{};
+    bool hotkeys[KeyCount]{};
+    winrt::event_token historySubscription{}, enabledSubscription{};
+    bool historyEvents{}, enabledEvents{};
+    winrt::Windows::Foundation::IAsyncOperation<dt::ClipboardHistoryItemsResult> history{nullptr};
+    std::unique_ptr<Worker> worker;
+    fs::path config;
+    std::vector<Row> rows;
+    std::vector<size_t> visible;
+    std::map<std::wstring, fs::path, std::less<>> saved;
+    std::set<std::wstring, std::less<>> favorites;
+    std::wstring query;
+    S sourceStatus = S::HistorySource;
+    int hoverRow = -1, hoverAction = 0;
+    int toolbarHeight = 59;
+    RECT searchFrame{};
+    PixelScroll scroll;
+    std::unique_ptr<Viewer> viewer;
+    std::optional<Item> hoverItem;
+    RECT hoverAnchor{};
+    bool hoverArmed{}, ignoreMouseUp{};
+    std::wstring pendingClick;
+    std::atomic_uint previewEpoch{};
+    std::unique_ptr<Updates> updates;
+
+    static LRESULT CALLBACK windowProc(HWND, UINT, WPARAM, LPARAM);
+    static LRESULT CALLBACK listProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
+    static LRESULT CALLBACK searchProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
+    static LRESULT CALLBACK keyboardProc(int, WPARAM, LPARAM);
+    LRESULT dispatch(UINT, WPARAM, LPARAM);
+    void initialize();
+    void teardown();
+    void updateTheme();
+    void layout();
+    void draw(const DRAWITEMSTRUCT&);
+    void paintChrome(HDC dc);
+    void paintEmpty(HDC dc);
+    int rowHeight() const;
+    RECT historyRect(size_t index) const;
+    void paintHistory(HDC dc,bool buffered);
+    void syncScroll();
+    void scrollInput(int command,int delta=0);
+    void scrollFrame();
+    void revealSelection();
+    void considerHover(int index,POINT pointer);
+    void closePreview();
+    void closeHover();
+    void leavePreview();
+    void showPreview(const Item& item,bool floating);
+    void requestLarger(bool quality);
+    bool popupForeground(HWND other) const;
+    void highlightRow(int index, int action);
+    void show(bool useCompact);
+    void placeCompact();
+    void rememberWindow();
+    int choiceAction() const { return compact?settings.compactChoice:settings.mainChoice; }
+    void cancelChoice();
+    void queuePaste(PasteTarget,DWORD);
+    void finishPaste();
+    void cancelPaste(const char* reason=nullptr);
+    static void CALLBACK watchPaste(HWINEVENTHOOK,DWORD,HWND,LONG,LONG,DWORD,DWORD);
+    void hide();
+    void listContext(POINT position);
+    void trayContext();
+    void closeTrayMenu();
+    bool updateTray(bool add, const wchar_t* notice = nullptr, bool warning = false);
+    void setStatus(std::wstring_view message);
+    void setSource(S value);
+    void localize();
+    void refreshHistory();
+    void finishHistory();
+    void liveFallback();
+    void rebuildList();
+    void cancelView();
+    void searchItems();
+    void requestPreviews();
+    bool trimCache(size_t bytesNeeded = 0);
+    void processResults();
+    void clipboardEvent(DWORD sequence);
+    void saveCurrent(bool automatic, DWORD sequence, const fs::path& path = {},
+                     std::optional<Kind> kind = std::nullopt);
+    void saveRow(Row& row, Kind kind, bool choosePath);
+    void copyRow(Row& row,bool paste=false);
+    void deleteRow(Row& row);
+    void starRow(Row& row);
+    void readFavorites();
+    Row* selection();
+    void runCommand(int id);
+    void configureHotkeys();
+    bool registerShortcut(int index, const Settings& settings);
+    void changeMode(bool automatic);
+    void togglePause();
+    void openSettings();
+    void stopUpdates();
+    void onUpdateReady();
+public:
+    Settings settings;
+    bool applied(const Settings& value, std::wstring& error);
+    bool background() const { return !IsWindowVisible(window); }
+    bool isPaused() const { return paused; }
+    std::wstring diagnosticInfo() const;
+    bool copyDiagnostics(HWND owner);
+    void checkUpdates();
+    void downloadUpdate();
+    void cancelUpdates();
+    void openRelease();
+    std::wstring updateText() const;
+    bool updateRunning() const;
+    bool updateConfigured() const;
+    bool releaseAvailable() const;
+    bool downloadAvailable() const;
+    int run(bool startup);
+};
+
+HWND createSettings(HWND owner, App& app);
+#ifdef CS_UI_FIXTURE
+std::vector<Row> fixtureRows();
+#endif
+}
