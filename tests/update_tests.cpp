@@ -32,19 +32,20 @@ int wmain(int argc,wchar_t** argv) {
             winrt::uninit_apartment();
             return 0;
         }
-        if (argc==3 && std::wstring_view(argv[1])==L"--download-from-121") {
-            auto result=fetchUpdate(false,{},L"1.2.1");
-            expect(result.status==UpdateStatus::Available && result.release.asset && result.release.tag==L"v1.2.2",
-                   "1.2.2 was not offered by the official update channel");
+        if (argc==4 && std::wstring_view(argv[1])==L"--download-from") {
+            const std::wstring_view older=argv[2];
+            auto result=fetchUpdate(false,{},older);
+            expect(result.status==UpdateStatus::Available && result.release.asset &&
+                   result.release.tag==L"v"+std::wstring(version),"this build was not offered by the official update channel");
             std::wcout << L"Available " << result.release.tag << L", " << result.release.asset->bytes << L" bytes\n";
-            result=fetchAsset(std::move(result),{},L"1.2.1",fs::path(argv[2]));
+            result=fetchAsset(std::move(result),{},older,fs::path(argv[3]));
             expect(result.status==UpdateStatus::Downloaded && fs::is_regular_file(result.file),
                    "official installer download, manifest digest, or package policy failed");
             std::wcout << L"SHA-256 verified with production updater: " << result.release.asset->digest << L"\n";
             const auto current=fetchUpdate(false,{});
             expect(current.status==UpdateStatus::Current && current.release.tag==result.release.tag,
-                   "1.2.2 was not reported as current");
-            std::wcout << L"1.2.2 is current.\n";
+                   "this build was not reported as current");
+            std::wcout << version << L" is current.\n";
             winrt::uninit_apartment();
             return 0;
         }

@@ -3,6 +3,13 @@
 #include <cstring>
 
 namespace cs {
+bool fixtureDwm() {
+    static const bool enabled=[] {
+        wchar_t value[2]{};
+        return GetEnvironmentVariableW(L"CS_FIXTURE_DWM",value,2)==1 && value[0]==L'1';
+    }();
+    return enabled;
+}
 Payload fixtureImage(unsigned width, unsigned height, unsigned variant, const CancelWork& cancel) {
     Payload image;
     image.kind = Kind::Image;

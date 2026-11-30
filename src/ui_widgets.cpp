@@ -12,10 +12,16 @@ void ChildLayout::place(HWND child,int x,int y,int width,int height,UINT dpi,boo
     RECT old{};
     GetWindowRect(child,&old);
     MapWindowPoints(nullptr,parent,reinterpret_cast<POINT*>(&old),2);
-    UINT flags=SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOCOPYBITS;
+    UINT flags=SWP_NOACTIVATE|SWP_NOZORDER;
     if (shown==wasShown && EqualRect(&bounds,&old)) return;
     if (!shown) flags|=SWP_HIDEWINDOW|SWP_NOMOVE|SWP_NOSIZE;
-    else if (!wasShown) flags|=SWP_SHOWWINDOW;
+    else {
+        if (!wasShown) flags|=SWP_SHOWWINDOW|SWP_NOCOPYBITS;
+        if (bounds.left==old.left && bounds.top==old.top) flags|=SWP_NOMOVE;
+        if (bounds.right-bounds.left==old.right-old.left && bounds.bottom-bounds.top==old.bottom-old.top)
+            flags|=SWP_NOSIZE;
+        else flags|=SWP_NOCOPYBITS;
+    }
     children.push_back({child,bounds,flags});
 }
 void ChildLayout::apply() {

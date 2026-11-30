@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.3
+
+- Paste the same clipboard-history item repeatedly. The original window receives the standard paste shortcut at its current input focus.
+- Prepare compact history before showing it and prioritize visible thumbnails.
+- Draw themed buttons in one pass while opening, moving or resizing windows.
+- Open hover previews over an image thumbnail or text icon. Image previews include Reset zoom.
+- Handle the standalone Win gesture when optional Win+V replacement consumes a shortcut.
+
 ## 1.2.2
 
 - Batched window layout and buffered painting reduce redundant redraws during resizing.

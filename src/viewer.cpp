@@ -78,7 +78,7 @@ bool Viewer::open(HWND owner,const RECT& anchor,bool hover,Kind kind,const Setti
     return true;
 }
 int Viewer::toolbarHeight() const {
-    const bool stack=isImage && dimensions().right<MulDiv(465,dpi,96);
+    const bool stack=isImage && dimensions().right<MulDiv(510,dpi,96);
     return MulDiv(stack?71:40,dpi,96);
 }
 void Viewer::updateFont() {
@@ -100,11 +100,14 @@ void Viewer::layout() {
     const int width=MulDiv(r.right,96,dpi),height=MulDiv(r.bottom,96,dpi);
     const int top=MulDiv(toolbarHeight(),96,dpi);
     ChildLayout batch(window);
-    int right=width-8;
-    for (const auto& [id,size] : {std::pair{Dismiss,31},{ZoomIn,34},{ZoomOut,34},{Actual,60},{Fit,105}}) {
-        if (id!=Dismiss && !isImage) continue;
-        batch.place(GetDlgItem(window,id),right-size,top-34,size,29,dpi);
-        right-=size+5;
+    batch.place(GetDlgItem(window,Dismiss),width-39,6,31,29,dpi);
+    if (isImage) {
+        const bool stack=top>40;
+        int right=width-(stack?8:44);
+        for (const auto& [id,size]:{std::pair{ZoomIn,26},{ZoomOut,26},{Actual,48},{Fit,142}}) {
+            batch.place(GetDlgItem(window,id),right-size,top-34,size,29,dpi);
+            right-=size+4;
+        }
     }
     if (textControl) {
         batch.place(textControl,8,43,width-30,height-51,dpi,!loading);
@@ -167,7 +170,7 @@ void Viewer::paint(HDC dc) {
     std::wstring title=isImage?tr(S::Image):tr(S::Text);
     if (!caption.empty()) title+=L" · "+caption;
     const int toolbar=toolbarHeight();
-    const int actions=isImage ? (toolbar>px(40)?10:254) : 47;
+    const int actions=isImage && toolbar<=px(40)?310:47;
     putText(dc,title,{px(11),0,std::max<LONG>(px(40),r.right-px(actions)),px(40)},
             DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS,pal.ink);
     RECT body{px(8),toolbar+px(3),r.right-px(8),r.bottom-px(8)};
@@ -269,6 +272,9 @@ LRESULT Viewer::dispatch(UINT msg,WPARAM w,LPARAM l) {
         break;
     }
     case WM_SIZE: if (w!=SIZE_MINIMIZED) layout(); return 0;
+    case WM_GETMINMAXINFO:
+        reinterpret_cast<MINMAXINFO*>(l)->ptMinTrackSize={MulDiv(288,dpi,96),MulDiv(180,dpi,96)};
+        return 0;
     case styledScroll:
         if (textControl && reinterpret_cast<HWND>(l)==textBar) {
             const auto firstLine=SendMessageW(textControl,EM_GETFIRSTVISIBLELINE,0,0);

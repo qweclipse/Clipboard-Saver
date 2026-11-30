@@ -2,11 +2,36 @@
 #include "app.h"
 #include <windowsx.h>
 #include <dwmapi.h>
+#include <uxtheme.h>
 #include <cmath>
 
 namespace cs {
 namespace {
 LRESULT CALLBACK buttonHover(HWND button, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR tracked) {
+    if (msg==WM_ERASEBKGND) return 1;
+    if (msg==WM_PAINT || msg==WM_PRINTCLIENT) {
+        PAINTSTRUCT ps{};
+        auto dc=msg==WM_PAINT?BeginPaint(button,&ps):reinterpret_cast<HDC>(w);
+        if (dc) {
+            auto paint=dc;
+            auto buffer=msg==WM_PAINT && !IsRectEmpty(&ps.rcPaint)
+                ?BeginBufferedPaint(dc,&ps.rcPaint,BPBF_COMPATIBLEBITMAP,nullptr,&paint):nullptr;
+            DRAWITEMSTRUCT item{};
+            item.CtlType=ODT_BUTTON;
+            item.CtlID=GetDlgCtrlID(button);
+            item.itemAction=ODA_DRAWENTIRE;
+            item.itemState=(SendMessageW(button,BM_GETSTATE,0,0)&BST_PUSHED)?ODS_SELECTED:0;
+            if (GetFocus()==button) item.itemState|=ODS_FOCUS;
+            if (!IsWindowEnabled(button)) item.itemState|=ODS_DISABLED;
+            item.hwndItem=button;
+            item.hDC=buffer?paint:dc;
+            GetClientRect(button,&item.rcItem);
+            SendMessageW(GetParent(button),WM_DRAWITEM,item.CtlID,reinterpret_cast<LPARAM>(&item));
+            if (buffer) EndBufferedPaint(buffer,TRUE);
+        }
+        if (msg==WM_PAINT) EndPaint(button,&ps);
+        return 0;
+    }
     if (msg == WM_MOUSEMOVE && !tracked) {
         TRACKMOUSEEVENT mouse{sizeof mouse, TME_LEAVE, button, 0};
         TrackMouseEvent(&mouse);
@@ -129,7 +154,7 @@ void App::updateTheme() {
     DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof dark);
     toolbarWidths[0]=0;
     styleScrollbar(scrollbar,palette);
-    RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+    RedrawWindow(window,nullptr,nullptr,RDW_INVALIDATE|RDW_NOERASE|RDW_ALLCHILDREN);
 }
 void App::layout() {
     RECT client{};
@@ -217,17 +242,18 @@ void App::paintChrome(HDC dc) {
     SelectObject(dc,old);
 }
 void App::paintEmpty(HDC dc) {
-    if (!visible.empty() || listing) return;
+    if (!visible.empty() || (listing && sourceStatus!=S::HistoryLoading)) return;
     RECT rect{};
     GetClientRect(list,&rect);
     if (rect.bottom < MulDiv(86,dpi,96)) return;
     auto old = SelectObject(dc,bold);
     LONG top = rect.bottom / 2 - MulDiv(28,dpi,96);
     drawIcon(dc,Glyph::Clipboard,(rect.right-MulDiv(22,dpi,96))/2,top-MulDiv(30,dpi,96),MulDiv(22,dpi,96),palette.muted);
-    auto title = query.empty() ? ((sourceStatus == S::HistorySource) ? S::CategoryEmpty : sourceStatus) : S::NoMatches;
+    auto title = sourceStatus==S::HistoryLoading?sourceStatus:
+        query.empty()?(sourceStatus==S::HistorySource?S::CategoryEmpty:sourceStatus):S::NoMatches;
     putText(dc,tr(title),{4,top,rect.right-4,top+MulDiv(35,dpi,96)},
             DT_CENTER|DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS,palette.ink);
-    if (!query.empty()) {
+    if (!query.empty() && sourceStatus!=S::HistoryLoading) {
         SelectObject(dc,font);
         putText(dc,tr(S::SearchEmptyHint),{4,top+MulDiv(32,dpi,96),rect.right-4,top+MulDiv(53,dpi,96)},
             DT_CENTER|DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS,palette.muted);

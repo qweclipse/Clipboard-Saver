@@ -3,7 +3,9 @@ param(
     [string]$BuildDirectory = 'build/release',
     [string]$ScreenshotDirectory = 'build/ui-screenshots',
     [string]$Report = 'build/ui-fixture.json',
-    [switch]$MeasureOnly
+    [switch]$MeasureOnly,
+    [switch]$CompactProfile,
+    [switch]$DwmProfile
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
@@ -61,6 +63,28 @@ public static class FixtureWindow {
             !SetWindowPos(window,IntPtr.Zero,0,0,w,h,0x0016))
             throw new InvalidOperationException("Could not resize the off-screen window");
     }
+    public static void MoveOffscreen(IntPtr window,int step) {
+        Rect r;
+        if (!GetWindowRect(window,out r) || r.Left>-10000 || r.Top>-10000 ||
+            !SetWindowPos(window,IntPtr.Zero,-30000+(step%7)*9,-30000+(step%5)*6,0,0,0x15))
+            throw new InvalidOperationException("Off-screen move failed");
+    }
+    public static bool FirstThumbnail(IntPtr window,IntPtr list) {
+        Rect r,viewport;
+        if (!GetWindowRect(window,out r) || r.Left>-10000 || r.Top>-10000 ||
+            !GetWindowRect(list,out viewport))
+            throw new InvalidOperationException("Thumbnail profile must run off-screen");
+        using (var bitmap=new Bitmap(r.Right-r.Left,r.Bottom-r.Top))
+        using (var canvas=Graphics.FromImage(bitmap)) {
+            var dc=canvas.GetHdc();
+            try { if (!PrintWindow(window,dc,0)) return false; }
+            finally { canvas.ReleaseHdc(dc); }
+            var dpi=GetDpiForWindow(list);
+            int x=viewport.Left-r.Left+(int)(48*dpi/96), y=viewport.Top-r.Top+(int)(42*dpi/96);
+            var c=bitmap.GetPixel(x,y);
+            return c.R<110 && c.B>155 && c.B>c.G+22;
+        }
+    }
     public static void SetText(IntPtr window,string value) {
         SetTextMessage(window,0x000C,IntPtr.Zero,value);
     }
@@ -84,6 +108,51 @@ public static class FixtureWindow {
         return true;
     }
     public static bool Visible(IntPtr window) { return IsWindowVisible(window); }
+    [StructLayout(LayoutKind.Sequential)] struct Point { public int X,Y; }
+    [DllImport("user32")] static extern bool SystemParametersInfoW(uint action,uint size,out Rect bounds,uint flags);
+    [DllImport("user32")] static extern bool ClientToScreen(IntPtr window,ref Point point);
+    [DllImport("user32")] static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32")] static extern bool IsChild(IntPtr parent,IntPtr window);
+    [DllImport("user32")] static extern IntPtr GetDC(IntPtr window);
+    [DllImport("user32")] static extern int ReleaseDC(IntPtr window,IntPtr dc);
+    [DllImport("gdi32")] static extern uint GetPixel(IntPtr dc,int x,int y);
+    [DllImport("dwmapi")] public static extern int DwmFlush();
+    public static int[] DwmPosition(int w,int h,int step) {
+        Rect r;
+        if (!SystemParametersInfoW(48,0,out r,0)) throw new InvalidOperationException("Work area unavailable");
+        return new[] {Math.Max(r.Left,r.Right-w-56+(step%5)*9),Math.Max(r.Top,r.Bottom-h-57+(step%7)*7)};
+    }
+    public static void DwmMove(IntPtr window,int width,int height,int step) {
+        var p=DwmPosition(width,height,step);
+        if (!SetWindowPos(window,new IntPtr(-1),p[0],p[1],width,height,0x210))
+            throw new InvalidOperationException("Could not move the DWM test window");
+    }
+    public static int[] DwmButtons(IntPtr window,params int[] ids) {
+        var dc=GetDC(IntPtr.Zero);
+        int seen=0,white=0;
+        try {
+            foreach (var id in ids) {
+                var child=GetDlgItem(window,id);
+                if (child==IntPtr.Zero || !IsWindowVisible(child)) continue;
+                int height=Height(child);
+                int bright=0,inside=0;
+                foreach (var x in new[]{7,10,13}) foreach (var y in new[]{height-6,height-8}) {
+                    var point=new Point {X=x,Y=y};
+                    if (!ClientToScreen(child,ref point)) continue;
+                    var hit=WindowFromPoint(point);
+                    if (hit!=window && !IsChild(window,hit)) continue;
+                    var color=GetPixel(dc,point.X,point.Y);
+                    if (color==0xffffffff) continue;
+                    ++inside;
+                    int red=(int)(color&255),green=(int)((color>>8)&255),blue=(int)((color>>16)&255);
+                    if (red>=224 && green>=224 && blue>=224 &&
+                        Math.Abs(red-green)<=8 && Math.Abs(red-blue)<=8) ++bright;
+                }
+                if (inside==6) { ++seen; if (bright>=4) ++white; }
+            }
+        } finally { ReleaseDC(IntPtr.Zero,dc); }
+        return new[]{seen,white};
+    }
     public static uint Gdi(IntPtr process) { return GetGuiResources(process,0); }
     public static int Width(IntPtr window) {
         Rect r;
@@ -156,7 +225,12 @@ function Start-Fixture([int]$Language,[int]$Theme,[switch]$KeepConfig,[switch]$D
     if (!$KeepConfig) { @('[ClipboardSaver]', 'startTray=1', "clickCopy=$([int]$DefaultClick.IsPresent)", 'text=0', 'images=0', 'previewFade=0',
         'previewDelay=200', 'previewClose=130', 'previewSize=550', 'dismissOnBlur=1', 'logLevel=3',
         "logFolder=$logDir", "folder=$exportDir", "uiLanguage=$Language", "theme=$Theme") | Set-Content -Encoding Unicode -LiteralPath $ini }
-    Start-Process -FilePath $exe -WorkingDirectory $trial -WindowStyle Hidden -PassThru
+    if ($DwmProfile) {
+        $anchor=[FixtureWindow]::DwmPosition(520,462,0)
+        @('compactPlacement=3','compactPosition=1',"compactX=$($anchor[0])","compactY=$($anchor[1])") |
+            Add-Content -Encoding Unicode -LiteralPath $ini
+        Start-Process -FilePath $exe -WorkingDirectory $trial -WindowStyle Hidden -PassThru -Environment @{CS_FIXTURE_DWM='1'}
+    } else { Start-Process -FilePath $exe -WorkingDirectory $trial -WindowStyle Hidden -PassThru }
 }
 function View-Row([IntPtr]$Main,[int]$Index,[bool]$Hover=$false) {
     [FixtureWindow]::Message($Main,0x8068,$Index,[int]$Hover) | Out-Null
@@ -176,6 +250,13 @@ function Wheel([IntPtr]$Target,[int]$Delta) {
 function Measure-Settings($Process,[IntPtr]$Options) {
     [FixtureWindow]::Resize($Options,694,601)
     [FixtureWindow]::Snapshot($Options,$null)
+    $Process.Refresh()
+    $moveCpu=$Process.TotalProcessorTime.TotalMilliseconds
+    $move= [Diagnostics.Stopwatch]::StartNew()
+    foreach ($i in 1..48) { [FixtureWindow]::MoveOffscreen($Options,$i) }
+    $Process.Refresh()
+    $moveCpu=$Process.TotalProcessorTime.TotalMilliseconds-$moveCpu
+    $moveMs=$move.Elapsed.TotalMilliseconds
     Assert-Fixture ([FixtureWindow]::Message($Options,0x8074) -eq 1) 'Settings redraw measurement could not start.'
     $Process.Refresh()
     $cpu = $Process.TotalProcessorTime.TotalMilliseconds
@@ -193,6 +274,8 @@ function Measure-Settings($Process,[IntPtr]$Options) {
     $measured = [ordered]@{
         Iterations = 48
         CpuMs = $Process.TotalProcessorTime.TotalMilliseconds - $cpu
+        MoveOnlyCpuMs = $moveCpu
+        MoveOnlyWallMs = [Math]::Round($moveMs,2)
         ResizeMs = [Math]::Round($resizeMs,2)
         SnapshotMs = [Math]::Round($paintMs,2)
         LayoutCalls = [FixtureWindow]::Message($Options,0x8074,1)
@@ -213,6 +296,62 @@ $result = [ordered]@{}
 $p = $null
 $main = [IntPtr]::Zero
 try {
+    if ($DwmProfile) {
+        $p=Start-Fixture 1 2
+        $main=Main-Window $p
+        Assert-Fixture (-not [FixtureWindow]::Visible($main)) 'DWM fixture started visibly.'
+        $result.Dwm=[ordered]@{}
+        $seen=0
+        $white=0
+        foreach ($name in 'Main','Settings','Compact') {
+            $target=$main
+            $ids=[int[]]@(101,102,104,105)
+            if ($name -eq 'Main') {
+                [FixtureWindow]::DwmMove($main,710,580,0)
+                [FixtureWindow]::Message($main,0x8014) | Out-Null
+            } elseif ($name -eq 'Settings') {
+                [FixtureWindow]::Message($main,0x0111,105) | Out-Null
+                $target=Wait-For { [FixtureWindow]::Find('ClipboardSaver.Settings',$p.Id) } 'DWM settings window'
+                $ids=[int[]]@(500,501,503,435)
+            } else {
+                [FixtureWindow]::Message($main,0x0010) | Out-Null
+            }
+            $seen=0
+            $white=0
+            $iterations=if ($name -eq 'Compact') { 40 } else { 24 }
+            $clock=[Diagnostics.Stopwatch]::StartNew()
+            $p.Refresh()
+            $cpu=$p.TotalProcessorTime.TotalMilliseconds
+            foreach ($i in 1..$iterations) {
+                if ($name -eq 'Compact') {
+                    [FixtureWindow]::Message($main,0x8005) | Out-Null
+                } elseif ($i -le 12) {
+                    $width=if ($name -eq 'Main') {710} else {746}
+                    [FixtureWindow]::DwmMove($target,$width,580,$i)
+                } else {
+                    [FixtureWindow]::DwmMove($target,(710+($i%6)*13),(535+($i%4)*24),$i)
+                }
+                foreach ($sample in 1..2) {
+                    $pixels=[FixtureWindow]::DwmButtons($target,$ids)
+                    $seen+=$pixels[0]
+                    $white+=$pixels[1]
+                    if ($sample -eq 1) { Assert-Fixture ([FixtureWindow]::DwmFlush() -ge 0) 'DWM did not present.' }
+                }
+                Assert-Fixture ([FixtureWindow]::GetForegroundWindow() -ne $target) "DWM fixture took focus in $name."
+                if ($name -eq 'Compact') { [FixtureWindow]::Message($main,0x0010) | Out-Null }
+            }
+            $p.Refresh()
+            Assert-Fixture ($seen -ge $iterations*3) "Only $seen unobscured DWM button samples in $name."
+            Assert-Fixture ($white -eq 0) "Detected $white white button samples in $name."
+            $result.Dwm[$name]=@{Iterations=$iterations; ButtonsSampled=$seen; White=$white;
+                CpuMs=$p.TotalProcessorTime.TotalMilliseconds-$cpu; ElapsedMs=[Math]::Round($clock.Elapsed.TotalMilliseconds,2)}
+            if ($name -eq 'Settings') { [FixtureWindow]::Message($target,0x0010) | Out-Null }
+        }
+        $result.Status='PASS'
+        $result | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 -LiteralPath $Report
+        $result | ConvertTo-Json -Depth 5
+        return
+    }
     $p = Start-Fixture 0 1
     $main = Main-Window $p
     Assert-Fixture (-not [FixtureWindow]::Visible($main)) 'Fixture started on screen.'
@@ -223,6 +362,38 @@ try {
     Start-Sleep -Milliseconds 3000
     $p.Refresh()
     $result.IdleCpuMsPer3s = $p.TotalProcessorTime.TotalMilliseconds - $cpu
+    if ($CompactProfile) {
+        $list=[FixtureWindow]::GetDlgItem($main,106)
+        $result.CompactCycles=@(1..40 | ForEach-Object {
+            $timer=[Diagnostics.Stopwatch]::StartNew()
+            [FixtureWindow]::Message($main,0x8005) | Out-Null
+            $returned=$timer.Elapsed.TotalMilliseconds
+            Assert-Fixture ([FixtureWindow]::Visible($main)) 'Compact window did not become visible.'
+            $ready=if ([FixtureWindow]::Message($list,0x018B) -ge 1) { $timer.Elapsed.TotalMilliseconds }
+            [FixtureWindow]::Snapshot($main,$null)
+            $frame=$timer.Elapsed.TotalMilliseconds
+            while ([FixtureWindow]::Message($list,0x018B) -lt 1 -and $timer.ElapsedMilliseconds -lt 5000) {
+                Start-Sleep -Milliseconds 1
+            }
+            Assert-Fixture ([FixtureWindow]::Message($list,0x018B) -ge 1) 'Compact history did not populate.'
+            if ($null -eq $ready) { $ready=$timer.Elapsed.TotalMilliseconds }
+            $thumb=$null
+            while ($timer.ElapsedMilliseconds -lt 1200) {
+                if ([FixtureWindow]::FirstThumbnail($main,$list)) { $thumb=$timer.Elapsed.TotalMilliseconds; break }
+                Start-Sleep -Milliseconds 5
+            }
+            Assert-Fixture ($null -ne $thumb) 'First synthetic thumbnail did not render.'
+            [FixtureWindow]::Message($main,0x0010) | Out-Null
+            $phases=@(0..4 | ForEach-Object { [FixtureWindow]::Message($main,0x8076,$_) })
+            [ordered]@{OpenMs=$returned; PrintableFrameMs=$frame; FirstSelectionObservedMs=$ready;
+                FirstThumbnailMs=$thumb; PrepareStylePlacementLayoutPaintUs=$phases}
+        })
+        $result.After40Cycles=Sample $p
+        $result.Threads=$p.Threads.Count
+        $result.Status='PASS'
+        $result | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 -LiteralPath $Report
+        return
+    }
     Assert-Fixture ([FixtureWindow]::Post($main,0x8014,0,0)) "Fixture could not open."
     $list = [FixtureWindow]::GetDlgItem($main,106)
     Wait-For { [FixtureWindow]::Message($list,0x018B) -ge 30 } 'synthetic history' | Out-Null
@@ -248,12 +419,31 @@ try {
     Ready $main
     Assert-Fixture ([FixtureWindow]::Message($main,0x806C) -eq 960) 'A stale hover request won.'
     Snapshot $view 'image-light-ru'
+    $zoomReset=[FixtureWindow]::GetDlgItem($view,1)
+    if (!$MeasureOnly) {
+        Assert-Fixture ([FixtureWindow]::Text($zoomReset) -eq 'Сбросить масштаб') 'Russian zoom reset label is wrong.'
+        [FixtureWindow]::Resize($view,288,400)
+        Assert-Fixture ([FixtureWindow]::Disjoint($view,[int[]]@(1,2,3,4,5))) 'Narrow image viewer buttons overlap.'
+    }
     [FixtureWindow]::Message($main,0x806E,0x02A3) | Out-Null
     [FixtureWindow]::Message($main,0x806F,0x0200,(30 + 80*65536)) | Out-Null
     Start-Sleep -Milliseconds 180
     Assert-Fixture ([FixtureWindow]::Message($main,0x806B) -eq $view.ToInt64()) 'Moving into the viewer closed it.'
     [FixtureWindow]::Message($main,0x806F,0x02A3) | Out-Null
     Wait-For { -not [FixtureWindow]::Message($main,0x806B) } 'hover close delay' | Out-Null
+
+    if (!$MeasureOnly) {
+    foreach ($coord in @((145+32*65536),(150+145*65536),(151+188*65536),(412+28*65536),(440+28*65536))) {
+        [FixtureWindow]::Message($main,0x806E,0x0200,$coord) | Out-Null
+        Assert-Fixture ([FixtureWindow]::Message($main,0x806D) -lt 1000) 'A title, metadata or action armed hover.'
+    }
+    [FixtureWindow]::Message($main,0x806E,0x0200,(35+145*65536)) | Out-Null
+    Assert-Fixture ([FixtureWindow]::Message($main,0x806D) -ge 1000) 'Text icon did not arm hover.'
+    [FixtureWindow]::Message($main,0x806E,0x0200,(155+145*65536)) | Out-Null
+    Start-Sleep -Milliseconds 220
+    Assert-Fixture ([FixtureWindow]::Message($main,0x806B) -eq 0) 'Moving from the icon to text did not cancel hover.'
+    $result.HoverThumbnailOnly='PASS'
+    }
 
     $view = View-Row $main 2
     Ready $main
@@ -321,6 +511,16 @@ try {
     $p.Refresh()
     $result.ScrollCpuMs = $p.TotalProcessorTime.TotalMilliseconds - $cpu
     $result.ScrollWallMs = [Math]::Round($wall.Elapsed.TotalMilliseconds,1)
+    if ($MeasureOnly) {
+        $p.Refresh()
+        $cpu=$p.TotalProcessorTime.TotalMilliseconds
+        $wall.Restart()
+        1..40 | ForEach-Object { Wheel $list $(if ($_ % 8 -lt 4) {-45} else {45}); Start-Sleep -Milliseconds 15 }
+        Wait-For { -not [FixtureWindow]::Message($main,0x806A) } 'unforced scrolling to stop' | Out-Null
+        $p.Refresh()
+        $result.ScrollAnimatedCpuMs=$p.TotalProcessorTime.TotalMilliseconds-$cpu
+        $result.ScrollAnimatedWallMs=[Math]::Round($wall.Elapsed.TotalMilliseconds,1)
+    }
 
     [FixtureWindow]::Message($main,0x0111,105) | Out-Null
     $options = Wait-For { [FixtureWindow]::Find('ClipboardSaver.Settings',$p.Id) } 'settings window'
@@ -563,6 +763,16 @@ try {
     [FixtureWindow]::Message($main,0x806E,0x0202,$regularHit) | Out-Null
     Wait-For { [FixtureWindow]::Message($main,0x8072,0) -eq 1 } 'compact selection routed to paste with previews off' | Out-Null
     $result.CompactActions = 'PASS'
+    $settled=[FixtureWindow]::GetClipboardSequenceNumber()
+    $first=[FixtureWindow]::Message($main,0x8072,0)
+    foreach ($row in (@(1)*10+@(0)*6+@(1,2,1,0,1,0))) {
+        [FixtureWindow]::Message($list,0x0186,$row) | Out-Null
+        [FixtureWindow]::Message($main,0x0111,159) | Out-Null
+        ++$first
+        Assert-Fixture ([FixtureWindow]::Message($main,0x8072,0) -eq $first) 'Intended repeat selection did not reach the paste path once.'
+    }
+    $result.RepeatSameSequence='PASS'
+    $result.PasteFixtureClipboardSequenceStable=($settled -eq [FixtureWindow]::GetClipboardSequenceNumber())
     [FixtureWindow]::Message($main,0x8014) | Out-Null
     [FixtureWindow]::Message($main,0x8067,144,(960 + 760*65536)) | Out-Null
     Snapshot $main 'history-150-dark-en'

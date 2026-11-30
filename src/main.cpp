@@ -11,6 +11,12 @@ namespace cs {
 namespace {
 HWND hookTarget{};
 bool swallowed{}, capturingShortcut{};
+#ifdef CS_UI_FIXTURE
+LARGE_INTEGER compactPhases[6]{};
+void markCompactPhase(bool compact,size_t phase) {
+    if (compact) QueryPerformanceCounter(&compactPhases[phase]);
+}
+#endif
 UINT heldModifiers() {
     UINT mods = 0;
     if (GetKeyState(VK_CONTROL) < 0) mods |= MOD_CONTROL;
@@ -41,7 +47,7 @@ std::wstring mutexName() {
 }
 
 LRESULT CALLBACK App::keyboardProc(int code, WPARAM message, LPARAM data) {
-    if (code==HC_ACTION && !capturingShortcut) {
+    if (code==HC_ACTION) {
         const auto& event = *reinterpret_cast<KBDLLHOOKSTRUCT*>(data);
         if (event.vkCode == 'V' && !(event.flags & LLKHF_INJECTED)) {
             if (message == WM_KEYUP || message == WM_SYSKEYUP) {
@@ -50,11 +56,20 @@ LRESULT CALLBACK App::keyboardProc(int code, WPARAM message, LPARAM data) {
                     return 1;
                 }
             } else if (swallowed) return 1;
-            else if ((down(VK_LWIN) || down(VK_RWIN)) && !down(VK_CONTROL) && !down(VK_MENU) && !down(VK_SHIFT)) {
-                if (PostMessageW(hookTarget, compactAction, 0, 0)) {
+            else if (!capturingShortcut && !down('V') && (down(VK_LWIN) || down(VK_RWIN)) &&
+                     !down(VK_CONTROL) && !down(VK_MENU) && !down(VK_SHIFT)) {
+                // Windows has already received Win-down. A neutral key pair prevents a lone-Win gesture.
+                INPUT neutral[2]{};
+                neutral[0].type=neutral[1].type=INPUT_KEYBOARD;
+                neutral[0].ki.wVk=neutral[1].ki.wVk=0xff;
+                neutral[1].ki.dwFlags=KEYEVENTF_KEYUP;
+                const auto sent=SendInput(2,neutral,sizeof(INPUT));
+                if (sent==2 && PostMessageW(hookTarget,compactAction,0,0)) {
                     swallowed = true;
                     return 1;
                 }
+                if (sent==1) SendInput(1,neutral+1,sizeof(INPUT));
+                if (sent!=2) PostMessageW(hookTarget,compactAction,1,0);
             }
         }
     }
@@ -89,7 +104,6 @@ void App::configureHotkeys() {
 void App::recordShortcut(bool active) {
     if (recordingShortcut==active) return;
     recordingShortcut=capturingShortcut=active;
-    swallowed=false;
 #ifndef CS_UI_FIXTURE
     for (int i : {OpenKey,QuickKey,PauseKey}) {
         if (!hotkeys[i]) continue;
@@ -475,6 +489,9 @@ bool App::copyDiagnostics(HWND owner) {
     return true;
 }
 void App::show(bool useCompact) {
+#ifdef CS_UI_FIXTURE
+    markCompactPhase(useCompact,0);
+#endif
     cancelChoice();
     cancelPaste();
     closeHover();
@@ -495,22 +512,33 @@ void App::show(bool useCompact) {
 #ifndef CS_UI_FIXTURE
     if (IsWindowVisible(window) && IsIconic(window)) ShowWindow(window, SW_RESTORE);
 #endif
-    if (useCompact) {
-        if (!compact) GetWindowRect(window, &regular);
-        compact = true;
+    RECT previous{};
+    GetClientRect(window,&previous);
+    const auto previousDpi=dpi;
+    const bool changedMode=compact!=useCompact;
+    const bool wasVisible=IsWindowVisible(window)!=FALSE;
+    preparingWindow=true;
+#ifdef CS_UI_FIXTURE
+    markCompactPhase(useCompact,1);
+#endif
+    if (changedMode && useCompact) {
+        GetWindowRect(window,&regular);
+        compact=true;
         SetWindowLongPtrW(window,GWL_STYLE,WS_POPUP|WS_CLIPCHILDREN|WS_CLIPSIBLINGS|
             (settings.lockCompactSize?WS_BORDER:WS_THICKFRAME));
-        placeCompact();
-        if (category != All) {
-            category = All;
-            rebuildList();
-        }
-    } else if (compact) {
-        compact = false;
+    } else if (changedMode) {
+        compact=false;
         SetWindowLongPtrW(window, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
         SetWindowPos(window, HWND_NOTOPMOST, regular.left, regular.top, regular.right - regular.left,
-                     regular.bottom - regular.top, SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
+                     regular.bottom - regular.top, SWP_FRAMECHANGED|SWP_NOOWNERZORDER|SWP_NOACTIVATE);
     }
+#ifdef CS_UI_FIXTURE
+    markCompactPhase(useCompact,2);
+#endif
+    if (compact && (!wasVisible || changedMode)) placeCompact(changedMode);
+#ifdef CS_UI_FIXTURE
+    markCompactPhase(useCompact,3);
+#endif
 #ifndef CS_UI_FIXTURE
     if (!useCompact && !IsWindowVisible(window)) {
         MONITORINFO info{sizeof info};
@@ -524,16 +552,40 @@ void App::show(bool useCompact) {
             std::clamp(current.top, area.top, area.bottom - height), width, height,
             SWP_NOZORDER | SWP_NOACTIVATE);
     }
-    ShowWindow(window, SW_SHOWNORMAL);
-    if (!IsWindowVisible(window))
-        SetWindowPos(window, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_SHOWWINDOW);
+#endif
+    preparingWindow=false;
+    const bool reuseHistory=wasVisible && !changedMode && historyAvailable && !historyDirty &&
+        historyEvents && enabledEvents;
+    if (compact && !reuseHistory && (!wasVisible || changedMode)) {
+        visible.clear();
+        SendMessageW(list,LB_RESETCONTENT,0,0);
+        setSource(S::HistoryLoading);
+    }
+    if (compact && category!=All) {
+        category=All;
+        if (reuseHistory) rebuildList();
+    }
+    RECT current{};
+    GetClientRect(window,&current);
+    if (changedMode || dpi!=previousDpi || !EqualRect(&previous,&current)) layout();
+#ifdef CS_UI_FIXTURE
+    markCompactPhase(useCompact,4);
+#endif
+#ifndef CS_UI_FIXTURE
+    if (!IsWindowVisible(window)) ShowWindow(window,SW_SHOWNORMAL);
     SetForegroundWindow(window);
     SetFocus(list);
 #else
-    SetWindowPos(window,nullptr,-30000,-30000,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_SHOWWINDOW);
+    if (fixtureDwm())
+        SetWindowPos(window,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);
+    else SetWindowPos(window,nullptr,-30000,-30000,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_SHOWWINDOW);
 #endif
-    layout();
-    refreshHistory();
+    if (!wasVisible || changedMode)
+        RedrawWindow(window,nullptr,nullptr,RDW_INVALIDATE|RDW_NOERASE|RDW_ALLCHILDREN|RDW_UPDATENOW);
+#ifdef CS_UI_FIXTURE
+    markCompactPhase(useCompact,5);
+#endif
+    if (!compact || !reuseHistory) PostMessageW(window,historyOpen,0,0);
 }
 void App::hide() {
     closePreview();
@@ -548,6 +600,7 @@ void App::hide() {
         rows.clear();
         visible.clear();
         SendMessageW(list, LB_RESETCONTENT, 0, 0);
+        historyAvailable=false;
     }
 }
 void App::openSettings() {
@@ -750,6 +803,11 @@ LRESULT CALLBACK App::windowProc(HWND window, UINT message, WPARAM w, LPARAM l) 
 }
 LRESULT App::dispatch(UINT message, WPARAM w, LPARAM l) {
 #ifdef CS_UI_FIXTURE
+    if (message==WM_APP+118 && w<5) {
+        LARGE_INTEGER frequency{};
+        QueryPerformanceFrequency(&frequency);
+        return (compactPhases[w+1].QuadPart-compactPhases[w].QuadPart)*1000000/frequency.QuadPart;
+    }
     if (message==WM_APP+113) {
         ValidateRect(window,nullptr);
         ValidateRect(list,nullptr);
@@ -857,7 +915,7 @@ LRESULT App::dispatch(UINT message, WPARAM w, LPARAM l) {
         }
         break;
     case WM_SIZE:
-        if (list && w!=SIZE_MINIMIZED) { closeHover(); layout(); }
+        if (list && w!=SIZE_MINIMIZED && !preparingWindow) { closeHover(); layout(); }
         return 0;
     case WM_ERASEBKGND: return 1;
     case WM_PRINTCLIENT: paintChrome(reinterpret_cast<HDC>(w)); return 0;
@@ -882,12 +940,14 @@ LRESULT App::dispatch(UINT message, WPARAM w, LPARAM l) {
         return 0;
     }
     case WM_DPICHANGED: {
+        const bool alreadyPreparing=std::exchange(preparingWindow,true);
         dpi = HIWORD(w);
         const auto& bounds = *reinterpret_cast<RECT*>(l);
         SetWindowPos(window, nullptr, bounds.left, bounds.top, bounds.right - bounds.left,
                      bounds.bottom - bounds.top, SWP_NOZORDER | SWP_NOACTIVATE);
         updateTheme();
-        layout();
+        preparingWindow=alreadyPreparing;
+        if (!preparingWindow) layout();
         return 0;
     }
     case WM_SETTINGCHANGE: case WM_SYSCOLORCHANGE: if (list) updateTheme(); return 0;
@@ -971,6 +1031,10 @@ LRESULT App::dispatch(UINT message, WPARAM w, LPARAM l) {
         return 0;
     case workReady: processResults(); return 0;
     case historyReady: finishHistory(); return 0;
+    case historyOpen:
+        KillTimer(window,historyTimer);
+        refreshHistory();
+        return 0;
     case stopForInstall: DestroyWindow(window); return 0;
     case previewLeave: leavePreview(); return 0;
     case trayGone: if (tray==reinterpret_cast<HWND>(w)) tray=nullptr; return 0;
@@ -1039,7 +1103,10 @@ LRESULT App::dispatch(UINT message, WPARAM w, LPARAM l) {
         if (w == 10 + QuickKey) saveCurrent(false, GetClipboardSequenceNumber());
         if (w == 10 + PauseKey) togglePause();
         return 0;
-    case compactAction: if (!recordingShortcut) show(true); return 0;
+    case compactAction:
+        if (w) journalEvent(LogLevel::Warn,"Hotkey","Windows did not accept the Win+V neutral key pair");
+        else if (!recordingShortcut) show(true);
+        return 0;
     case openExisting: show(false); return 0;
     case settingsGone:
         settingsWindow = nullptr;
@@ -1066,15 +1133,19 @@ int App::run(bool startup) {
     cls.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     RegisterClassW(&cls);
     auto screenDpi = GetDpiForSystem();
-    HWND created = CreateWindowExW(WS_EX_CONTROLPARENT, mainClass, tr(S::AppTitle), WS_OVERLAPPEDWINDOW |
+    DWORD ex=WS_EX_CONTROLPARENT;
+#ifdef CS_UI_FIXTURE
+    if (fixtureDwm()) ex|=WS_EX_NOACTIVATE;
+#endif
+    BufferedPaintInit();
+    HWND created = CreateWindowExW(ex, mainClass, tr(S::AppTitle), WS_OVERLAPPEDWINDOW |
         WS_CLIPCHILDREN | WS_CLIPSIBLINGS, CW_USEDEFAULT, CW_USEDEFAULT, MulDiv(706, screenDpi, 96),
         MulDiv(687, screenDpi, 96), nullptr, nullptr, cls.hInstance, this);
-    if (!created) return 1;
+    if (!created) { BufferedPaintUnInit(); return 1; }
     SetWindowPos(window,nullptr,0,0,MulDiv(settings.mainWidth,dpi,96),MulDiv(settings.mainHeight,dpi,96),
                  SWP_NOMOVE|SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOCOPYBITS);
     if (!(settings.startTray && trayAdded)) show(false);
     if (startup && background()) setStatus({});
-    BufferedPaintInit();
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
         if (tray && msg.hwnd==tray && msg.message==WM_KEYDOWN) {

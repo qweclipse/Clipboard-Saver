@@ -1071,7 +1071,7 @@ LRESULT Options::dispatch(UINT msg, WPARAM w, LPARAM l) {
         dpi = HIWORD(w);
         const auto& r = *reinterpret_cast<RECT*>(l);
         SetWindowPos(window, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
-        layout();
+        if (fontDpi!=dpi) layout();
         return 0;
     }
     case styledScroll:
@@ -1239,11 +1239,17 @@ HWND Options::create(HWND owner, App& app) {
     auto height = std::min(bounds.bottom - bounds.top, monitor.rcWork.bottom - monitor.rcWork.top);
     int x = monitor.rcWork.left + std::max(0L, (monitor.rcWork.right - monitor.rcWork.left - width) / 2);
     int y = monitor.rcWork.top + std::max(0L, (monitor.rcWork.bottom - monitor.rcWork.top - height) / 2);
-    auto window = CreateWindowExW(WS_EX_CONTROLPARENT, cls.lpszClassName, tr(S::SettingsTitle),
+    DWORD ex=WS_EX_CONTROLPARENT;
+#ifdef CS_UI_FIXTURE
+    if (fixtureDwm()) ex|=WS_EX_NOACTIVATE;
+#endif
+    auto window = CreateWindowExW(ex, cls.lpszClassName, tr(S::SettingsTitle),
         style, x, y, width, height, owner, nullptr, cls.hInstance, &state);
     if (window) {
         #ifdef CS_UI_FIXTURE
-        SetWindowPos(window, nullptr, -30000, -30000, 0, 0, SWP_NOZORDER|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);
+        if (fixtureDwm())
+            SetWindowPos(window,HWND_TOPMOST,x,y,0,0,SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);
+        else SetWindowPos(window,nullptr,-30000,-30000,0,0,SWP_NOZORDER|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);
         #else
         ShowWindow(window, SW_SHOWNORMAL);
         SetForegroundWindow(window);

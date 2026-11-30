@@ -24,7 +24,7 @@ Windows 10 1809 or later on x64 is required. Windows 11 x64 is a target platform
 
 - Press `Ctrl+Shift+V` to open compact history. It can copy and paste into the previous window, copy only, or just select. The main window has its own setting. If the original focus is lost, use `Ctrl+V` manually.
 - Use `Ctrl+S` to save a selected item, or `Ctrl+Alt+S` to save the current clipboard item. Exports can use date folders and names such as `2026-11-29_16-42-15.png` or `2026-11-29_16-42-15.txt`.
-- Hover to preview a card, or double-click to open a separate viewer. Zoom and pan images or select part of a text preview. Set the compact window's size, position and resize lock under Interface.
+- Select the same history item repeatedly to send a standard paste shortcut to the original app. Hover over an image thumbnail or text icon for a preview, or double-click to open a separate viewer. Set the compact window's size, position and resize lock under Interface.
 - Use a plain filename such as `Screenshot` to save `Screenshot_001.png`, or build a template with token buttons, suggestions and live PNG/TXT examples.
 - Record or reset shortcuts in Settings. Optional shortcuts can be disabled. Use the star and menu on compact cards without pasting the item.
 - Search and star items, switch export modes in the tray, or enable the optional Win+V replacement. The interface supports English and Russian, with light, dark and system themes.

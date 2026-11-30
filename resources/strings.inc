@@ -326,7 +326,7 @@ CS_STRING(PreviewTextClippedTitle, L"Первые 240 000 знаков", L"First
 CS_STRING(PreviewLoading, L"Загрузка предпросмотра…", L"Loading preview…")
 CS_STRING(PreviewInterrupted, L"Сохранение имеет приоритет. Откройте предпросмотр снова.", L"Saving takes priority. Open the preview again.")
 CS_STRING(ScaledPreview, L"Ограничение памяти", L"Memory-limited resolution")
-CS_STRING(FitImage, L"Вписать", L"Fit")
+CS_STRING(FitImage, L"Сбросить масштаб", L"Reset zoom")
 CS_STRING(TrayAuto, L"Режим — автоматический", L"Mode — automatic")
 CS_STRING(TrayManual, L"Режим — ручной", L"Mode — manual")
 CS_STRING(Updates, L"Обновления", L"Updates")

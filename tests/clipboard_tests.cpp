@@ -103,6 +103,16 @@ void bitmap(HWND owner) {
         fail(L"Write CF_BITMAP");
     }
 }
+LRESULT CALLBACK imageTarget(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
+    if (msg!=WM_PASTE) return DefWindowProcW(hwnd,msg,w,l);
+    if (!OpenClipboard(hwnd)) return 0;
+    BITMAP picture{};
+    auto offered=GetClipboardData(CF_BITMAP);
+    const bool accepted=offered && GetObjectW(offered,sizeof picture,&picture)==sizeof picture &&
+        picture.bmWidth==3 && picture.bmHeight==2;
+    CloseClipboard();
+    return accepted;
+}
 void clipboardCore(HWND owner) {
     auto s = Settings::defaults();
     s.text = true;
@@ -112,6 +122,19 @@ void clipboardCore(HWND owner) {
     auto current = currentClipboard(owner, seq, false, s);
     expect(current.status == ClipResult::Ready && current.payload.text == text, "text capture");
     expect(GetClipboardSequenceNumber() == seq, "manual read changed clipboard");
+    HWND edit=CreateWindowW(L"EDIT",L"",WS_CHILD|ES_MULTILINE|ES_AUTOVSCROLL|ES_AUTOHSCROLL,0,0,100,100,
+        owner,nullptr,GetModuleHandleW(nullptr),nullptr);
+    expect(edit!=nullptr,"private multiline paste target");
+    std::wstring expectedText;
+    for (unsigned attempt=0;attempt<10;++attempt) {
+        SendMessageW(edit,EM_SETSEL,expectedText.size(),expectedText.size());
+        SendMessageW(edit,WM_PASTE,0,0);
+        expectedText+=text;
+        expect(GetClipboardSequenceNumber()==seq,"repeated text paste changed the clipboard sequence");
+    }
+    std::wstring received(expectedText.size()+1,L'\0');
+    received.resize(GetWindowTextW(edit,received.data(),static_cast<int>(received.size())));
+    expect(received==expectedText,"native multiline edit did not receive ten Unicode pastes");
     expect(currentClipboard(owner, seq, true, Settings::defaults()).status == ClipResult::Unsupported,
            "auto text must be off by default");
     {
@@ -137,6 +160,19 @@ void clipboardCore(HWND owner) {
     expect(currentClipboard(owner, GetClipboardSequenceNumber(), true, s).payload.text == L"sequence 49",
            "rapid clipboard updates returned stale value");
     bitmap(owner);
+    const auto imageSequence=GetClipboardSequenceNumber();
+    HWND sink=CreateWindowW(L"STATIC",L"",WS_CHILD,0,0,100,100,
+        owner,nullptr,GetModuleHandleW(nullptr),nullptr);
+    expect(sink && SetWindowLongPtrW(sink,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(imageTarget)),
+        "private bitmap paste target");
+    for (unsigned attempt=0;attempt<6;++attempt) {
+        expect(SendMessageW(sink,WM_PASTE,0,0)==TRUE,"private target did not receive the same bitmap");
+        expect(GetClipboardSequenceNumber()==imageSequence,"repeated bitmap read changed the clipboard sequence");
+    }
+    SendMessageW(edit,WM_PASTE,0,0);
+    expect(static_cast<size_t>(GetWindowTextLengthW(edit))==expectedText.size(),"text-only target changed after bitmap");
+    DestroyWindow(sink);
+    DestroyWindow(edit);
     current = currentClipboard(owner, GetClipboardSequenceNumber(), true, s);
     expect(current.status == ClipResult::Ready && current.payload.dib, "CF_BITMAP synthesis failed");
     auto factory = imagingFactory();

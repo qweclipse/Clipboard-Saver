@@ -42,9 +42,7 @@ void App::considerHover(int index,POINT client) {
         leavePreview();
         return;
     }
-    auto r=cardBounds(historyRect(static_cast<size_t>(index)),dpi);
-    if (item.image) r=cardThumbnail(r,dpi,compact,true);
-    else r.right-=MulDiv(compact?39:73,dpi,96);
+    auto r=cardThumbnail(cardBounds(historyRect(static_cast<size_t>(index)),dpi),dpi,compact,item.image);
     if (!PtInRect(&r,client)) { leavePreview(); return; }
     if (hoverItem && item.stamp.id==hoverItem->stamp.id) {
         KillTimer(window,closeTimer);

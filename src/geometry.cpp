@@ -10,7 +10,7 @@ RECT fitWindow(RECT area, POINT position, int width, int height) {
     return {x,y,x+w,y+h};
 }
 
-void App::placeCompact() {
+void App::placeCompact(bool frameChanged) {
     POINT pointer{};
     GetCursorPos(&pointer);
     POINT anchor=pointer;
@@ -48,14 +48,18 @@ void App::placeCompact() {
         if (anchor.y+margin+h<=info.rcWork.bottom) anchor.y+=margin;
         else if (anchor.y-h-margin>=info.rcWork.top) anchor.y-=h+margin;
     }
-    const auto r=fitWindow(info.rcWork,anchor,w,h);
+    auto r=fitWindow(info.rcWork,anchor,w,h);
 #ifdef CS_UI_FIXTURE
-    SetWindowPos(window,nullptr,-30000,-30000,r.right-r.left,r.bottom-r.top,
-                 SWP_FRAMECHANGED|SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOCOPYBITS);
-#else
-    SetWindowPos(window,HWND_TOPMOST,r.left,r.top,r.right-r.left,r.bottom-r.top,
-                 SWP_FRAMECHANGED|SWP_NOOWNERZORDER|SWP_NOACTIVATE|SWP_NOCOPYBITS);
+    if (!fixtureDwm()) OffsetRect(&r,-30000-r.left,-30000-r.top);
 #endif
+    RECT current{};
+    GetWindowRect(window,&current);
+    if (!frameChanged && EqualRect(&r,&current)) return;
+    UINT flags=SWP_NOOWNERZORDER|SWP_NOACTIVATE|(frameChanged?SWP_FRAMECHANGED:SWP_NOZORDER);
+#ifdef CS_UI_FIXTURE
+    if (!fixtureDwm()) flags|=SWP_NOZORDER;
+#endif
+    SetWindowPos(window,HWND_TOPMOST,r.left,r.top,r.right-r.left,r.bottom-r.top,flags);
     if (useSavedSize || settings.compactPlacement==WindowLast)
         journalEvent(LogLevel::Debug,"Geometry","Restored compact window geometry");
 }

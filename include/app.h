@@ -26,6 +26,7 @@ inline constexpr UINT stopForInstall = WM_APP+25, previewLeave = WM_APP+26, upda
 inline constexpr UINT resourceIcon = 100;
 
 inline constexpr UINT styledScroll=WM_APP+31;
+inline constexpr UINT historyOpen=WM_APP+32;
 bool settingsInput(HWND settings,const MSG& msg);
 
 enum Control {
@@ -69,7 +70,7 @@ void moveControl(HWND parent, int id, int x, int y, int width, int height, UINT 
 HFONT uiFont(UINT dpi, bool bold = false, int points = 10);
 
 struct PasteTarget {
-    HWND window{}, focus{};
+    HWND window{};
     DWORD thread{}, process{};
     bool valid() const;
     static PasteTarget capture(HWND hwnd);
@@ -92,7 +93,7 @@ class App {
     HBRUSH pane{}, backBrush{};
     Palette palette{};
     RECT regular{}, resizeStart{};
-    bool resizing{}, selectingClipboard{};
+    bool resizing{}, preparingWindow{}, selectingClipboard{};
     PasteTarget pasteTarget;
     struct PendingPaste { PasteTarget target; DWORD sequence{}; ULONGLONG deadline{}; } pasteJob;
     HWINEVENTHOOK pasteWatch{};
@@ -107,6 +108,7 @@ class App {
     HHOOK hook{};
     bool hotkeys[KeyCount]{};
 #ifdef CS_UI_FIXTURE
+    static constexpr DWORD fixtureClipboardSequence=394;
     bool fixtureHotkeys{};
     unsigned fixtureCopies{},fixturePastes{},fixtureMenus{};
 #endif
@@ -163,7 +165,7 @@ class App {
     bool popupForeground(HWND other) const;
     void highlightRow(int index, int action);
     void show(bool useCompact);
-    void placeCompact();
+    void placeCompact(bool frameChanged);
     void rememberWindow();
     int choiceAction() const { return compact?settings.compactChoice:settings.mainChoice; }
     void cancelChoice();
@@ -228,5 +230,6 @@ public:
 HWND createSettings(HWND owner, App& app);
 #ifdef CS_UI_FIXTURE
 std::vector<Row> fixtureRows();
+bool fixtureDwm();
 #endif
 }

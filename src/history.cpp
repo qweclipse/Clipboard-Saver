@@ -56,6 +56,8 @@ void App::refreshHistory() {
     historyAvailable = true;
     setSource(S::HistorySource);
     rebuildList();
+    KillTimer(window,viewTimer);
+    requestPreviews();
     return;
 #endif
     historyDirty = false;
@@ -92,7 +94,7 @@ void App::refreshHistory() {
             liveFallback();
             return;
         }
-        setStatus(tr(S::HistoryLoading));
+        if (sourceStatus!=S::HistoryLoading) setStatus(tr(S::HistoryLoading));
         history = dt::Clipboard::GetHistoryItemsAsync();
         listing = true;
         history.Completed([target = window](auto const&, auto) { PostMessageW(target, historyReady, 0, 0); });
@@ -143,13 +145,14 @@ void App::finishHistory() {
                 return a.item.native.Timestamp() > b.item.native.Timestamp();
             });
             historyAvailable = true;
-            systemLink = false;
-            ShowWindow(GetDlgItem(window, SystemSettings), SW_HIDE);
+            const bool removeSystemLink=std::exchange(systemLink,false);
             setSource(rows.empty() ? S::HistoryEmpty : S::HistorySource);
             journalEvent(LogLevel::Debug, "History", "System history loaded");
             rebuildList();
             searchItems();
-            layout();
+            if (removeSystemLink) layout();
+            KillTimer(window,viewTimer);
+            requestPreviews();
         }
     } catch (const winrt::hresult_error& error) {
         journalEvent(LogLevel::Warn, "History", "History result failed", static_cast<DWORD>(error.code().value));
@@ -501,17 +504,15 @@ void App::saveRow(Row& row, Kind kind, bool choosePath) {
 
 void App::copyRow(Row& row,bool paste) {
     if (row.item.current()) return;
-#ifdef CS_UI_FIXTURE
-    if (paste) ++fixturePastes;
-    else ++fixtureCopies;
-    return; // Production clipboard and input are never used by the fixture.
-#endif
     cancelChoice();
     cancelPaste();
     const auto target=pasteTarget;
-    const auto before=GetClipboardSequenceNumber();
     selectingClipboard=true;
     try {
+#ifdef CS_UI_FIXTURE
+        selectingClipboard=false;
+        observed=fixtureClipboardSequence;
+#else
         auto result = dt::Clipboard::SetHistoryItemAsContent(row.item.native);
         selectingClipboard=false;
         if (result != dt::SetHistoryItemAsContentStatus::Success) {
@@ -519,10 +520,15 @@ void App::copyRow(Row& row,bool paste) {
             setStatus(tr(S::CopyFailedRefresh));
             return;
         }
-        observed = GetClipboardSequenceNumber();
-        if (paste) queuePaste(target,observed!=before?observed:0);
+        observed=GetClipboardSequenceNumber();
+#endif
+        if (paste) queuePaste(target,observed);
+#ifdef CS_UI_FIXTURE
+        else ++fixtureCopies;
+#else
         else if (compact && settings.closeAfterCopy) hide();
         else setStatus(tr(S::ItemCopied));
+#endif
     } catch (...) {
         selectingClipboard=false;
         journalEvent(LogLevel::Warn,"Paste","Could not set clipboard history item");
