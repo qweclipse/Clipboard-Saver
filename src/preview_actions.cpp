@@ -43,12 +43,8 @@ void App::considerHover(int index,POINT client) {
         return;
     }
     auto r=cardBounds(historyRect(static_cast<size_t>(index)),dpi);
-    if (item.image) {
-        r.left+=MulDiv(10,dpi,96);
-        r.right=std::min(r.right,r.left+MulDiv(compact?83:136,dpi,96));
-        r.top+=MulDiv(8,dpi,96);
-        r.bottom-=MulDiv(8,dpi,96);
-    } else r.right-=MulDiv(73,dpi,96);
+    if (item.image) r=cardThumbnail(r,dpi,compact,true);
+    else r.right-=MulDiv(compact?39:73,dpi,96);
     if (!PtInRect(&r,client)) { leavePreview(); return; }
     if (hoverItem && item.stamp.id==hoverItem->stamp.id) {
         KillTimer(window,closeTimer);

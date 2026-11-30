@@ -426,7 +426,15 @@ void App::saveCurrent(bool automatic, DWORD sequence, const fs::path& path, std:
                 ClipResult data;
                 for (int attempt = 0; attempt < 5; ++attempt) {
                     if (automatic && active->load() != epoch) return;
+#ifdef CS_UI_FIXTURE
+                    if (sequence==UINT_MAX) {
+                        data={ClipResult::Ready,Payload{Kind::Text,L"Automatic synthetic export",{},false}};
+                        break;
+                    }
+                    return;
+#else
                     data = currentClipboard(window, sequence, automatic, value, kind);
+#endif
                     if (data.status != ClipResult::Busy || attempt == 4) break;
                     Sleep(35);
                 }
@@ -494,7 +502,9 @@ void App::saveRow(Row& row, Kind kind, bool choosePath) {
 void App::copyRow(Row& row,bool paste) {
     if (row.item.current()) return;
 #ifdef CS_UI_FIXTURE
-    return; // Synthetic items have no Windows clipboard representation.
+    if (paste) ++fixturePastes;
+    else ++fixtureCopies;
+    return; // Production clipboard and input are never used by the fixture.
 #endif
     cancelChoice();
     cancelPaste();
@@ -588,6 +598,11 @@ void App::listContext(POINT position) {
     const auto menuItem = row->item.stamp.id;
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
+#ifdef CS_UI_FIXTURE
+    ++fixtureMenus;
+    DestroyMenu(menu);
+    return;
+#endif
     closeHover();
     auto kind = preferred(row->item, settings);
     if (kind) {

@@ -153,12 +153,21 @@ void revealFile(const fs::path& path) {
     const auto free = std::unique_ptr<void, decltype(&CoTaskMemFree)>(item, CoTaskMemFree);
     check(SHOpenFolderAndSelectItems(item, 0, nullptr, 0), tr(S::RevealFileOperation));
 }
+bool validShortcut(Key key) {
+    if (!key.mods || (key.mods&~(MOD_CONTROL|MOD_ALT|MOD_SHIFT)) || !key.vk || key.vk>254 ||
+        key.vk==VK_F12 || key.vk==VK_ESCAPE || key.vk==VK_LWIN || key.vk==VK_RWIN) return false;
+    if ((key.mods&MOD_ALT) && (key.vk==VK_TAB || key.vk==VK_F4)) return false;
+    if ((key.mods&(MOD_CONTROL|MOD_ALT))==(MOD_CONTROL|MOD_ALT) && key.vk==VK_DELETE) return false;
+    return true;
+}
 std::wstring keyLabel(Key key) {
+    if (!key.vk) return tr(S::KeyDisabled);
     std::wstring label;
     if (key.mods & MOD_CONTROL) label += L"Ctrl+";
     if (key.mods & MOD_ALT) label += L"Alt+";
     if (key.mods & MOD_SHIFT) label += L"Shift+";
     if (key.mods & MOD_WIN) label += L"Win+";
+    if (key.vk>=VK_F1 && key.vk<=VK_F24) return label+L"F"+std::to_wstring(key.vk-VK_F1+1);
     UINT scan = MapVirtualKeyW(key.vk, MAPVK_VK_TO_VSC_EX);
     wchar_t keyName[64]{};
     const LONG param = static_cast<LONG>((scan & 0xff) << 16 | ((scan & 0xff00) ? (1 << 24) : 0));
@@ -248,14 +257,16 @@ Settings Settings::load(const fs::path& path) {
         auto label = L"key" + std::to_wstring(i);
         Key key{number((label + L"Mods").c_str(), s.keys[i].mods, MOD_ALT | MOD_CONTROL | MOD_SHIFT | MOD_WIN),
                 number((label + L"Vk").c_str(), s.keys[i].vk, 254)};
-        if (key.vk && key.mods && !(key.mods & MOD_WIN)) s.keys[i] = key;
+        if (validShortcut(key) || (i!=OpenKey && !key.vk && !key.mods)) s.keys[i]=key;
     }
     return s;
 }
 void Settings::save(const fs::path& path) const {
     if (schema > currentSchema) throw Error(tr(S::NewerConfig));
+    auto persistedPattern=pattern;
+    if (pattern.starts_with(L"'") && pattern.ends_with(L"'")) persistedPattern=L"\""+pattern+L"\"";
     std::wstring ini = L"[ClipboardSaver]\r\nschema=" + std::to_wstring(currentSchema) + L"\r\nfolder=" +
-        folder.native() + L"\r\npattern=" + pattern + L"\r\nlogFolder=" + logFolder.native() + L"\r\n";
+        folder.native() + L"\r\npattern=" + persistedPattern + L"\r\nlogFolder=" + logFolder.native() + L"\r\n";
 #define CS_WRITE_BOOL(field) ini += CS_WIDEN(#field) L"=" + std::to_wstring(field) + L"\r\n";
 #define CS_WRITE_NUMBER(field,max) CS_WRITE_BOOL(field)
     CS_BOOL_FIELDS(CS_WRITE_BOOL)

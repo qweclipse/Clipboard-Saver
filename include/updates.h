@@ -26,8 +26,9 @@ UpdateStatus updateHttpStatus(DWORD code,bool metadata);
 bool newerVersion(std::wstring_view candidate,std::wstring_view current);
 ReleaseInfo parseRelease(std::wstring_view json,std::wstring_view repository,bool portable);
 bool checkDigest(const std::vector<BYTE>& bytes,std::wstring_view hex);
-UpdateReport fetchUpdate(bool portable,std::stop_token stop);
-UpdateReport fetchAsset(UpdateReport report,std::stop_token stop);
+UpdateReport fetchUpdate(bool portable,std::stop_token stop,std::wstring_view installedVersion=version);
+UpdateReport fetchAsset(UpdateReport report,std::stop_token stop,
+                        std::wstring_view installedVersion=version,const fs::path& folder={});
 struct Updates {
     std::mutex lock;
     std::jthread request;

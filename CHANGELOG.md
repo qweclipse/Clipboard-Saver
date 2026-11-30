@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.2
+
+- Batched window layout and buffered painting reduce redundant redraws during resizing.
+- Compact history has an icon-only refresh button, wider search and separate favorite and menu hit areas.
+- Themed scrollbars support dragging and keyboard navigation in history, settings and text previews.
+- Hotkey recording supports cancellation, conflict checks, defaults and disabling optional shortcuts.
+- The filename builder accepts plain Unicode names, offers token completion and previews both PNG and TXT. Sequential names stay unique across restarts.
+
 ## 1.2.1
 
 - Compact history restores the original input target and can paste the selected item.

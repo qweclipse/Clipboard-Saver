@@ -29,7 +29,7 @@ add_library(ClipboardCore STATIC src/core.cpp src/clipboard.cpp src/image.cpp sr
 target_include_directories(ClipboardCore PUBLIC include "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(ClipboardCore PUBLIC windowscodecs shlwapi shell32 ole32 uuid bcrypt advapi32 user32)
 
-set(APP_SOURCES src/main.cpp src/ui.cpp src/history.cpp src/settings.cpp src/worker.cpp
+set(APP_SOURCES src/main.cpp src/ui.cpp src/ui_widgets.cpp src/history.cpp src/settings.cpp src/worker.cpp
   src/paste.cpp src/geometry.cpp src/viewer.cpp src/preview_actions.cpp src/scroll.cpp src/icons.cpp src/tray.cpp src/updates.cpp
   src/update_service.cpp resources/app.rc)
 function(configure_app target)

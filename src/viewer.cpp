@@ -1,6 +1,7 @@
 
 #include "app.h"
 #include <windowsx.h>
+#include <uxtheme.h>
 #include <dwmapi.h>
 #include <shellscalingapi.h>
 #include <cmath>
@@ -8,7 +9,7 @@
 namespace cs {
 namespace {
 constexpr wchar_t viewerClass[]=L"ClipboardSaver.Viewer";
-enum {Fit=1, Actual, ZoomIn, ZoomOut, Dismiss, TextArea};
+enum {Fit=1, Actual, ZoomIn, ZoomOut, Dismiss, TextArea, TextTrack};
 }
 Viewer::~Viewer() {
     if (window) DestroyWindow(window);
@@ -83,22 +84,43 @@ int Viewer::toolbarHeight() const {
 void Viewer::updateFont() {
     if (font) DeleteObject(font);
     font=uiFont(dpi);
+    if (auto dc=GetDC(window)) {
+        auto old=SelectObject(dc,font);
+        TEXTMETRICW metric{};
+        if (GetTextMetricsW(dc,&metric)) lineHeight=std::max(1L,metric.tmHeight);
+        SelectObject(dc,old);
+        ReleaseDC(window,dc);
+    }
     for (HWND child=GetWindow(window,GW_CHILD);child;child=GetWindow(child,GW_HWNDNEXT))
         SendMessageW(child,WM_SETFONT,reinterpret_cast<WPARAM>(font),TRUE);
 }
 void Viewer::layout() {
     if (!window) return;
-    RECT r=dimensions();
-    auto px=[&](int n){return MulDiv(n,dpi,96);};
-    int right=r.right-px(8);
-    for (const auto& [id,size] : {std::pair{Dismiss,31}, {ZoomIn,34}, {ZoomOut,34}, {Actual,60}, {Fit,105}}) {
+    const auto r=dimensions();
+    const int width=MulDiv(r.right,96,dpi),height=MulDiv(r.bottom,96,dpi);
+    const int top=MulDiv(toolbarHeight(),96,dpi);
+    ChildLayout batch(window);
+    int right=width-8;
+    for (const auto& [id,size] : {std::pair{Dismiss,31},{ZoomIn,34},{ZoomOut,34},{Actual,60},{Fit,105}}) {
         if (id!=Dismiss && !isImage) continue;
-        auto child=GetDlgItem(window,id);
-        MoveWindow(child,right-px(size),toolbarHeight()-px(34),px(size),px(29),TRUE);
-        right-=px(size+5);
+        batch.place(GetDlgItem(window,id),right-size,top-34,size,29,dpi);
+        right-=size+5;
     }
-    if (textControl) MoveWindow(textControl,px(8),px(43),std::max(1L,r.right-px(16)),
-                               std::max(1L,r.bottom-px(51)),TRUE);
+    if (textControl) {
+        batch.place(textControl,8,43,width-30,height-51,dpi,!loading);
+        batch.place(textBar,width-22,43,14,height-51,dpi,!loading);
+    }
+    batch.apply();
+    syncTextScroll();
+    InvalidateRect(window,nullptr,FALSE);
+}
+void Viewer::syncTextScroll() {
+    if (!textControl || !textBar) return;
+    RECT r{};
+    SendMessageW(textControl,EM_GETRECT,0,reinterpret_cast<LPARAM>(&r));
+    const auto lines=static_cast<int>(SendMessageW(textControl,EM_GETLINECOUNT,0,0));
+    const auto position=static_cast<int>(SendMessageW(textControl,EM_GETFIRSTVISIBLELINE,0,0));
+    updateScrollbar(textBar,lines,(r.bottom-r.top)/lineHeight,position);
 }
 void Viewer::display(std::optional<Preview> image,std::wstring_view text,bool clipped) {
     if (!window) return;
@@ -127,7 +149,7 @@ void Viewer::display(std::optional<Preview> image,std::wstring_view text,bool cl
         }
         if (clipped) display+=L"\r\n\r\n["+std::wstring(tr(S::PreviewTextLimit))+L"]";
         SetWindowTextW(textControl,display.c_str());
-        ShowWindow(textControl,SW_SHOWNA);
+        layout();
     }
     InvalidateRect(window,nullptr,FALSE);
 }
@@ -206,7 +228,11 @@ void Viewer::pointer(HWND control,UINT message) {
 LRESULT CALLBACK Viewer::childProcedure(HWND control,UINT message,WPARAM w,LPARAM l,UINT_PTR,DWORD_PTR state) {
     auto viewer=reinterpret_cast<Viewer*>(state);
     viewer->pointer(control,message);
-    return DefSubclassProc(control,message,w,l);
+    auto result=DefSubclassProc(control,message,w,l);
+    if (control==viewer->textControl && (message==WM_KEYDOWN || message==WM_MOUSEWHEEL ||
+        message==WM_LBUTTONUP || (message==WM_MOUSEMOVE && w&MK_LBUTTON) || message==WM_TIMER))
+        viewer->syncTextScroll();
+    return result;
 }
 LRESULT Viewer::dispatch(UINT msg,WPARAM w,LPARAM l) {
     switch (msg) {
@@ -222,18 +248,34 @@ LRESULT Viewer::dispatch(UINT msg,WPARAM w,LPARAM l) {
             control(window,WC_BUTTONW,L"−",BS_OWNERDRAW|WS_TABSTOP,ZoomOut);
             control(window,WC_BUTTONW,L"+",BS_OWNERDRAW|WS_TABSTOP,ZoomIn);
         } else {
-            textControl=control(window,WC_EDITW,L"",WS_TABSTOP|WS_VSCROLL|ES_MULTILINE|ES_AUTOVSCROLL|ES_READONLY,TextArea);
+            textControl=control(window,WC_EDITW,L"",WS_TABSTOP|ES_MULTILINE|ES_AUTOVSCROLL|ES_READONLY,TextArea);
             SendMessageW(textControl,EM_SETLIMITTEXT,500000,0);
             ShowWindow(textControl,SW_HIDE);
+            textBar=control(window,WC_SCROLLBARW,L"",SBS_VERT|WS_TABSTOP,TextTrack);
+            styleScrollbar(textBar,palette);
+            ShowWindow(textBar,SW_HIDE);
         }
-        if (floating) for (HWND child=GetWindow(window,GW_CHILD);child;child=GetWindow(child,GW_HWNDNEXT))
-            SetWindowSubclass(child,childProcedure,1,reinterpret_cast<DWORD_PTR>(this));
+        for (HWND child=GetWindow(window,GW_CHILD);child;child=GetWindow(child,GW_HWNDNEXT))
+            if (floating || child==textControl)
+                SetWindowSubclass(child,childProcedure,1,reinterpret_cast<DWORD_PTR>(this));
         updateFont();
         layout();
         return 0;
     }
     case WM_ERASEBKGND: return 1;
-    case WM_SIZE: layout(); return 0;
+    case WM_WINDOWPOSCHANGING: {
+        auto pos=reinterpret_cast<WINDOWPOS*>(l);
+        if (!(pos->flags&SWP_NOSIZE)) pos->flags|=SWP_NOCOPYBITS;
+        break;
+    }
+    case WM_SIZE: if (w!=SIZE_MINIMIZED) layout(); return 0;
+    case styledScroll:
+        if (textControl && reinterpret_cast<HWND>(l)==textBar) {
+            const auto firstLine=SendMessageW(textControl,EM_GETFIRSTVISIBLELINE,0,0);
+            SendMessageW(textControl,EM_LINESCROLL,0,static_cast<LPARAM>(w)-firstLine);
+            syncTextScroll();
+        }
+        return 0;
     case WM_DPICHANGED: {
         dpi=LOWORD(w);
         const auto bounds=reinterpret_cast<const RECT*>(l);
@@ -255,7 +297,16 @@ LRESULT Viewer::dispatch(UINT msg,WPARAM w,LPARAM l) {
         SelectObject(item.hDC,previous);
         return TRUE;
     }
-    case WM_PAINT: { PAINTSTRUCT ps{}; auto dc=BeginPaint(window,&ps); paint(dc); EndPaint(window,&ps); return 0; }
+    case WM_PAINT: {
+        PAINTSTRUCT ps{};
+        auto dc=BeginPaint(window,&ps);
+        HDC painted=dc;
+        auto buffer=IsRectEmpty(&ps.rcPaint)?nullptr:BeginBufferedPaint(dc,&ps.rcPaint,BPBF_COMPATIBLEBITMAP,nullptr,&painted);
+        paint(buffer?painted:dc);
+        if (buffer) EndBufferedPaint(buffer,TRUE);
+        EndPaint(window,&ps);
+        return 0;
+    }
     case WM_PRINTCLIENT: paint(reinterpret_cast<HDC>(w)); return 0;
     case WM_MOUSEACTIVATE: return floating && isImage ? MA_NOACTIVATE : MA_ACTIVATE;
     case WM_CTLCOLORSTATIC: case WM_CTLCOLOREDIT: {
@@ -286,7 +337,7 @@ LRESULT Viewer::dispatch(UINT msg,WPARAM w,LPARAM l) {
             textWheel+=GET_WHEEL_DELTA_WPARAM(w);
             const int steps=textWheel/WHEEL_DELTA;
             textWheel%=WHEEL_DELTA;
-            if (steps) SendMessageW(textControl,EM_LINESCROLL,0,-steps*3);
+            if (steps) { SendMessageW(textControl,EM_LINESCROLL,0,-steps*3); syncTextScroll(); }
             return 0;
         }
         if (GET_WHEEL_DELTA_WPARAM(w))

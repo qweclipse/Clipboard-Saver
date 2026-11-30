@@ -17,21 +17,32 @@ class IsolatedClipboard {
     HWINSTA station{};
     HDESK desk{};
 public:
-    std::wstring name = L"ClipboardSaver.QA." + std::to_wstring(GetCurrentProcessId());
     HWND window{};
     IsolatedClipboard() {
-        // This is a separate window station. A separate desktop alone shares the user's clipboard.
-        station = CreateWindowStationW(name.c_str(), 0, GENERIC_ALL, nullptr);
+        // A separate desktop alone shares the user's clipboard. NULL asks Windows for a
+        // per-logon station name and avoids the administrator requirement for custom names.
+        station = CreateWindowStationW(nullptr,0,GENERIC_ALL,nullptr);
         if (!station) {
             if (GetLastError() == ERROR_ACCESS_DENIED) throw Unavailable{};
             fail(L"Create isolated window station");
+        }
+        wchar_t initial[256]{}, isolated[256]{};
+        USEROBJECTFLAGS flags{};
+        const bool privateStation=
+            GetUserObjectInformationW(original,UOI_NAME,initial,sizeof initial,nullptr) &&
+            GetUserObjectInformationW(station,UOI_NAME,isolated,sizeof isolated,nullptr) &&
+            GetUserObjectInformationW(station,UOI_FLAGS,&flags,sizeof flags,nullptr) &&
+            !(flags.dwFlags&WSF_VISIBLE) && _wcsicmp(initial,isolated)!=0 && _wcsicmp(L"WinSta0",isolated)!=0;
+        if (!privateStation) {
+            CloseWindowStation(station);
+            throw Unavailable{};
         }
         if (!SetProcessWindowStation(station)) fail(L"Attach isolated window station");
         desk = CreateDesktopW(L"QA", nullptr, nullptr, 0, GENERIC_ALL, nullptr);
         if (!desk || !SetThreadDesktop(desk)) fail(L"Create isolated desktop");
         wchar_t actual[256]{};
         if (!GetUserObjectInformationW(GetProcessWindowStation(), UOI_NAME, actual, sizeof actual, nullptr) ||
-            name != actual) throw Error(L"Refusing to change the interactive clipboard.");
+            _wcsicmp(isolated,actual)!=0) throw Error(L"Refusing to change the interactive clipboard.");
         window = CreateWindowW(L"STATIC", L"Private test owner", WS_POPUP, 0, 0, 5, 5,
                                nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         if (!window) fail(L"Private clipboard window");
@@ -145,7 +156,7 @@ int main() {
         catch (...) { CoUninitialize(); throw; }
         CoUninitialize();
     } catch (const Unavailable&) {
-        std::cerr << "SKIP: Windows denied creation of a private window station. No clipboard writes made.\n";
+        std::cerr << "SKIP: Windows did not provide a distinct noninteractive window station. No clipboard writes made.\n";
         return 77;
     } catch (const Error& error) {
         std::cerr << utf8(error.message) << '\n';

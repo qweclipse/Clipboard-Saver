@@ -10,14 +10,15 @@ class Viewer {
     void paint(HDC);
     void layout();
     void updateFont();
+    void syncTextScroll();
     int toolbarHeight() const;
     void pointer(HWND,UINT);
     static LRESULT CALLBACK childProcedure(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
-    HWND window{}, textControl{};
+    HWND window{},textControl{},textBar{};
     HFONT font{};
     HBRUSH field{};
     HBITMAP imageBits{};
-    int textWheel{};
+    int textWheel{},lineHeight=16;
     UINT dpi=96;
     bool floating=false, isImage=false, dragging=false, improved=false, limited=false, loading=true, manualZoom=false;
     int theme{};

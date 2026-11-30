@@ -5,11 +5,12 @@
 #include <shellscalingapi.h>
 #include <psapi.h>
 #include <tlhelp32.h>
+#include <uxtheme.h>
 
 namespace cs {
 namespace {
 HWND hookTarget{};
-bool swallowed{};
+bool swallowed{}, capturingShortcut{};
 UINT heldModifiers() {
     UINT mods = 0;
     if (GetKeyState(VK_CONTROL) < 0) mods |= MOD_CONTROL;
@@ -40,7 +41,7 @@ std::wstring mutexName() {
 }
 
 LRESULT CALLBACK App::keyboardProc(int code, WPARAM message, LPARAM data) {
-    if (code == HC_ACTION) {
+    if (code==HC_ACTION && !capturingShortcut) {
         const auto& event = *reinterpret_cast<KBDLLHOOKSTRUCT*>(data);
         if (event.vkCode == 'V' && !(event.flags & LLKHF_INJECTED)) {
             if (message == WM_KEYUP || message == WM_SYSKEYUP) {
@@ -59,8 +60,9 @@ LRESULT CALLBACK App::keyboardProc(int code, WPARAM message, LPARAM data) {
     }
     return CallNextHookEx(nullptr, code, message, data);
 }
-bool App::registerShortcut(int index, const Settings& value) {
-    auto key = value.keys[index];
+bool App::registerShortcut(int index,const Settings& value) {
+    auto key=value.keys[index];
+    if (!key.vk) return false;
     if (RegisterHotKey(window, 10 + index, key.mods | MOD_NOREPEAT, key.vk)) {
         journalEvent(LogLevel::Info, "Hotkey", "Registration successful");
         return true;
@@ -72,7 +74,7 @@ void App::configureHotkeys() {
     bool conflict = false;
     for (int i : {OpenKey, QuickKey, PauseKey}) {
         hotkeys[i] = registerShortcut(i, settings);
-        conflict |= !hotkeys[i];
+        conflict |= settings.keys[i].vk && !hotkeys[i];
     }
     if (settings.replaceWinV) {
         hookTarget = window;
@@ -84,7 +86,19 @@ void App::configureHotkeys() {
     }
     if (conflict) setStatus(tr(S::HotkeyUnavailable));
 }
-bool App::applied(const Settings& value, std::wstring& error) {
+void App::recordShortcut(bool active) {
+    if (recordingShortcut==active) return;
+    recordingShortcut=capturingShortcut=active;
+    swallowed=false;
+#ifndef CS_UI_FIXTURE
+    for (int i : {OpenKey,QuickKey,PauseKey}) {
+        if (!hotkeys[i]) continue;
+        if (active) UnregisterHotKey(window,10+i);
+        else if (!quitting) hotkeys[i]=registerShortcut(i,settings);
+    }
+#endif
+}
+bool App::applied(const Settings& value,std::wstring& error) {
     const auto old = settings;
     bool changed[KeyCount]{};
     HHOOK newHook{};
@@ -92,27 +106,38 @@ bool App::applied(const Settings& value, std::wstring& error) {
     try {
         rejectRemote(value.folder);
         if (!value.logFolder.empty()) rejectRemote(value.logFolder);
-        treePreview(value);
-        for (int i = 0; i < KeyCount; ++i) {
-            const auto key = value.keys[i];
-            if (!key.mods || key.mods & MOD_WIN || !key.vk || key.vk == VK_F12)
-                throw Error(tr(S::HotkeyModifiers));
-            for (int j = 0; j < i; ++j) if (key == value.keys[j])
-                throw Error(tr(S::HotkeyDuplicate));
+        try { treePreview(value); }
+        catch (...) {
+            journalEvent(LogLevel::Warn,"Storage","The naming template was rejected");
+            throw;
         }
-        #ifndef CS_UI_FIXTURE
+        for (int i=0;i<KeyCount;++i) {
+            const auto key=value.keys[i];
+            if (!key.vk && !key.mods && i!=OpenKey) continue;
+            if (!validShortcut(key)) {
+                journalEvent(LogLevel::Warn,"Hotkey","The shortcut was invalid");
+                throw Error(tr(S::KeyReserved));
+            }
+            for (int j=0;j<i;++j) if (key==value.keys[j]) {
+                journalEvent(LogLevel::Warn,"Hotkey","Duplicate shortcuts were rejected");
+                throw Error(tr(S::HotkeyDuplicate));
+            }
+        }
+#ifdef CS_UI_FIXTURE
+        if (fixtureHotkeys) {
+#endif
         for (int i : {OpenKey, QuickKey, PauseKey}) {
-            changed[i] = old.keys[i] != value.keys[i] || !hotkeys[i];
+            changed[i]=old.keys[i]!=value.keys[i] || (value.keys[i].vk && !hotkeys[i]);
             if (changed[i] && hotkeys[i]) {
                 UnregisterHotKey(window, 10 + i);
                 hotkeys[i] = false;
             }
         }
-        for (int i : {OpenKey, QuickKey, PauseKey}) if (changed[i]) {
-            hotkeys[i] = registerShortcut(i, value);
+        for (int i : {OpenKey,QuickKey,PauseKey}) if (changed[i] && value.keys[i].vk) {
+            hotkeys[i]=registerShortcut(i,value);
             if (!hotkeys[i]) throw Error(tr(S::HotkeyBusy) + keyLabel(value.keys[i]) + L".");
         }
-        if (old.keys[SaveKey] != value.keys[SaveKey]) {
+        if (value.keys[SaveKey].vk && old.keys[SaveKey]!=value.keys[SaveKey]) {
             auto key = value.keys[SaveKey];
             constexpr int availableCheck = 20;
             if (!RegisterHotKey(window, availableCheck, key.mods | MOD_NOREPEAT, key.vk)) {
@@ -121,6 +146,9 @@ bool App::applied(const Settings& value, std::wstring& error) {
             }
             UnregisterHotKey(window, availableCheck);
         }
+#ifdef CS_UI_FIXTURE
+        }
+#else
         if (value.replaceWinV && !hook) {
             hookTarget = window;
             newHook = SetWindowsHookExW(WH_KEYBOARD_LL, keyboardProc, GetModuleHandleW(nullptr), 0);
@@ -280,7 +308,14 @@ void App::initialize() {
     list = control(window, WC_LISTBOXW, L"", WS_TABSTOP | LBS_NOTIFY |
         LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT, List);
     SetWindowSubclass(list, listProc, 1, reinterpret_cast<DWORD_PTR>(this));
-    scrollbar=control(window,WC_SCROLLBARW,L"",SBS_VERT,Scrollbar);
+    scrollbar=control(window,WC_SCROLLBARW,L"",SBS_VERT|WS_TABSTOP,Scrollbar);
+    tips=CreateWindowExW(WS_EX_TOPMOST,TOOLTIPS_CLASSW,nullptr,WS_POPUP|TTS_ALWAYSTIP|TTS_NOPREFIX,
+        0,0,0,0,window,nullptr,GetModuleHandleW(nullptr),nullptr);
+    for (HWND child : {GetDlgItem(window,Refresh),list}) {
+        TOOLINFOW tool{sizeof tool,TTF_IDISHWND|TTF_SUBCLASS,window,reinterpret_cast<UINT_PTR>(child)};
+        tool.lpszText=LPSTR_TEXTCALLBACKW;
+        SendMessageW(tips,TTM_ADDTOOLW,0,reinterpret_cast<LPARAM>(&tool));
+    }
     status = control(window, WC_STATICW, L"", SS_LEFT | SS_ENDELLIPSIS, Status);
     HWND system = control(window, WC_BUTTONW, tr(S::WindowsSettings), WS_TABSTOP | BS_OWNERDRAW,
                           SystemSettings);
@@ -307,6 +342,7 @@ void App::initialize() {
     layout();
 }
 void App::localize() {
+    toolbarWidths[0]=0;
     SetWindowTextW(window, tr(S::AppTitle));
     constexpr std::pair<int, S> labels[]{
         {Manual, S::Manual}, {Automatic, S::Automatic}, {Refresh, S::Refresh}, {SettingsButton, S::Settings},
@@ -389,8 +425,11 @@ void App::setStatus(std::wstring_view message) {
     if (message.empty() && portableFallback) message=tr(S::PortableFallback);
     std::wstring label(message);
     SetWindowTextW(status, label.c_str());
-    ShowWindow(status, message.empty() ? SW_HIDE : SW_SHOWNA);
-    InvalidateRect(window, nullptr, FALSE);
+    KillTimer(window,compactNoticeTimer);
+    if (compact && !message.empty()) {
+        SetWindowPos(status,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);
+        SetTimer(window,compactNoticeTimer,4500,nullptr);
+    } else ShowWindow(status,message.empty()?SW_HIDE:SW_SHOWNA);
 }
 void App::setSource(S value) {
     sourceStatus = value;
@@ -407,7 +446,8 @@ std::wstring App::diagnosticInfo() const {
     result += L"\r\n" + std::wstring(tr(S::SaveMode)) + L"  " +
         tr(paused ? S::ModePausedShort : settings.automatic ? S::AutoMode : S::ManualMode);
     result += L"\r\n" + std::wstring(tr(S::DiagHistory)) + L"  " + tr(sourceStatus);
-    result += L"\r\n" + std::wstring(tr(S::Shortcuts)) + L"  " + state(hotkeys[OpenKey] && hotkeys[QuickKey] && hotkeys[PauseKey]);
+    result += L"\r\n" + std::wstring(tr(S::Shortcuts)) + L"  " + state(hotkeys[OpenKey] && (!settings.keys[QuickKey].vk || hotkeys[QuickKey]) &&
+        (!settings.keys[PauseKey].vk || hotkeys[PauseKey]));
     result += L"\r\nWin+V  " + std::wstring(tr(hook ? S::Available : settings.replaceWinV ? S::Unavailable : S::Off));
     PROCESS_MEMORY_COUNTERS_EX memory{sizeof memory};
     if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory), sizeof memory)) {
@@ -502,6 +542,7 @@ void App::hide() {
     KillTimer(window,scrollTimer);
     if (settingsWindow) DestroyWindow(settingsWindow);
     ShowWindow(window, SW_HIDE);
+    KillTimer(window,compactNoticeTimer);
     cancelView();
     if (settings.clearCache) {
         rows.clear();
@@ -603,6 +644,7 @@ LRESULT CALLBACK App::listProc(HWND control, UINT msg, WPARAM w, LPARAM l, UINT_
         auto position=reinterpret_cast<WINDOWPOS*>(l);
         if (!(position->flags&SWP_NOSIZE)) position->flags|=SWP_NOCOPYBITS;
     }
+    if (msg==WM_SIZE) InvalidateRect(control,nullptr,FALSE);
     if (msg==WM_PAINT) {
         PAINTSTRUCT paint{};
         auto dc=BeginPaint(control,&paint);
@@ -640,7 +682,7 @@ LRESULT CALLBACK App::listProc(HWND control, UINT msg, WPARAM w, LPARAM l, UINT_
             RECT card=cardBounds(app.historyRect(static_cast<size_t>(idx)),app.dpi);
             if (!PtInRect(&card,p)) idx=-1;
             else for (int a:{1,2}) {
-                const auto r=cardAction(card,app.dpi,a);
+                const auto r=cardAction(card,app.dpi,a,app.compact);
                 if (PtInRect(&r,p)) action=a;
             }
         }
@@ -655,19 +697,24 @@ LRESULT CALLBACK App::listProc(HWND control, UINT msg, WPARAM w, LPARAM l, UINT_
 #ifndef CS_UI_FIXTURE
             SetFocus(control);
 #endif
-            if (idx>=0) SendMessageW(control,LB_SETCURSEL,idx,0);
+            if (idx>=0 && !action) SendMessageW(control,LB_SETCURSEL,idx,0);
             InvalidateRect(control,nullptr,FALSE);
         } else if (msg==WM_LBUTTONDBLCLK && idx>=0 && !action && app.settings.previews) {
             auto& item=app.rows[app.visible[idx]].item;
-            auto thumb=cardBounds(app.historyRect(static_cast<size_t>(idx)),app.dpi);
-            thumb.right=thumb.left+MulDiv(app.compact?93:146,app.dpi,96);
+            const auto card=cardBounds(app.historyRect(static_cast<size_t>(idx)),app.dpi);
+            const auto thumb=cardThumbnail(card,app.dpi,app.compact,item.image);
             if (!item.image || PtInRect(&thumb,p)) {
                 app.cancelChoice();
                 app.ignoreMouseUp=true;
                 app.showPreview(item,false);
             }
         } else if (msg==WM_LBUTTONUP) {
-            if (!std::exchange(app.ignoreMouseUp,false) && idx>=0) SendMessageW(app.window,listClick,idx,action);
+            if (!std::exchange(app.ignoreMouseUp,false) && idx>=0) {
+                if (action==2) {
+                    ClientToScreen(control,&p);
+                    app.listContext(p);
+                } else SendMessageW(app.window,listClick,idx,action);
+            }
         }
         return 0;
     }
@@ -710,6 +757,44 @@ LRESULT App::dispatch(UINT message, WPARAM w, LPARAM l) {
         RECT dirty{},client{};
         GetClientRect(list,&client);
         return GetUpdateRect(list,&dirty,FALSE) && EqualRect(&client,&dirty);
+    }
+    if (message==WM_APP+114) {
+        if (w==0) return fixturePastes;
+        if (w==1) return fixtureCopies;
+        if (w==2) return fixtureMenus;
+        if (w==3) return pendingClick.empty()?0:1;
+        if (w==4) return static_cast<LRESULT>(favorites.size());
+        if (w==5) { saveCurrent(true,UINT_MAX); return 0; }
+    }
+    if (message==WM_APP+115) {
+        const auto original=settings;
+        auto trial=original;
+        trial.replaceWinV=false;
+        const UINT mods=MOD_CONTROL|MOD_ALT|MOD_SHIFT;
+        trial.keys[OpenKey]={mods,VK_F13};
+        trial.keys[QuickKey]={mods,VK_F14};
+        trial.keys[PauseKey]={};
+        trial.keys[SaveKey]={};
+        std::wstring error;
+        fixtureHotkeys=true;
+        unsigned checks=applied(trial,error) ? 1 : 0;
+        auto duplicate=trial;
+        duplicate.keys[SaveKey]=trial.keys[QuickKey];
+        if (!applied(duplicate,error) && error==tr(S::HotkeyDuplicate)) checks|=2;
+        const bool occupied=RegisterHotKey(list,222,mods|MOD_NOREPEAT,VK_F15)!=FALSE;
+        auto conflict=trial;
+        conflict.keys[OpenKey]={mods,VK_F16};
+        conflict.keys[QuickKey]={mods,VK_F15};
+        if (occupied && !applied(conflict,error) && error.starts_with(tr(S::HotkeyBusy))) checks|=4;
+        if (hotkeys[OpenKey] && hotkeys[QuickKey] && settings.keys[OpenKey]==trial.keys[OpenKey] &&
+            settings.keys[QuickKey]==trial.keys[QuickKey]) checks|=8;
+        if (occupied) UnregisterHotKey(list,222);
+        for (int i:{OpenKey,QuickKey,PauseKey}) {
+            if (hotkeys[i]) UnregisterHotKey(window,10+i);
+            hotkeys[i]=false;
+        }
+        fixtureHotkeys=false;
+        return applied(original,error) ? checks : 0;
     }
     if (message == WM_APP+104) {
         if (w<rows.size()) showPreview(rows[w].item,l!=0);
@@ -779,7 +864,10 @@ LRESULT App::dispatch(UINT message, WPARAM w, LPARAM l) {
     case WM_PAINT: {
         PAINTSTRUCT ps{};
         auto dc = BeginPaint(window,&ps);
-        paintChrome(dc);
+        HDC paint=dc;
+        auto buffer=IsRectEmpty(&ps.rcPaint)?nullptr:BeginBufferedPaint(dc,&ps.rcPaint,BPBF_COMPATIBLEBITMAP,nullptr,&paint);
+        paintChrome(buffer?paint:dc);
+        if (buffer) EndBufferedPaint(buffer,TRUE);
         EndPaint(window,&ps);
         return 0;
     }
@@ -821,8 +909,25 @@ LRESULT App::dispatch(UINT message, WPARAM w, LPARAM l) {
     case WM_DRAWITEM:
         if (w!=List) draw(*reinterpret_cast<DRAWITEMSTRUCT*>(l));
         return TRUE;
+    case styledScroll:
+        if (reinterpret_cast<HWND>(l)==scrollbar) scrollInput(SB_THUMBTRACK,static_cast<int>(w));
+        return 0;
+    case WM_MOUSEWHEEL: scrollInput(-1,GET_WHEEL_DELTA_WPARAM(w)); return 0;
+    case WM_NOTIFY:
+        if (l && reinterpret_cast<NMHDR*>(l)->hwndFrom==tips && reinterpret_cast<NMHDR*>(l)->code==TTN_GETDISPINFOW) {
+            auto info=reinterpret_cast<NMTTDISPINFOW*>(l);
+            const auto child=reinterpret_cast<HWND>(info->hdr.idFrom);
+            info->lpszText=const_cast<wchar_t*>(child==list?
+                hoverAction==1?tr(S::Favorite):hoverAction==2?tr(S::CardMenuHint):L"":tr(S::Refresh));
+            return 0;
+        }
+        break;
     case WM_VSCROLL:
-        if (reinterpret_cast<HWND>(l)==scrollbar) scrollInput(LOWORD(w));
+        if (reinterpret_cast<HWND>(l)==scrollbar) {
+            SCROLLINFO native{sizeof native,SIF_TRACKPOS};
+            GetScrollInfo(scrollbar,SB_CTL,&native);
+            scrollInput(LOWORD(w),native.nTrackPos);
+        }
         return 0;
     case WM_COMMAND:
         if (LOWORD(w) == SearchBox && (HIWORD(w) == EN_SETFOCUS || HIWORD(w) == EN_KILLFOCUS))
@@ -847,13 +952,10 @@ LRESULT App::dispatch(UINT message, WPARAM w, LPARAM l) {
     case listClick: {
         if (w >= visible.size()) return 0;
         cancelChoice();
-        SendMessageW(list,LB_SETCURSEL,w,0);
-        if (l == 1) { if (auto row = selection()) starRow(*row); }
-        else if (l == 2) {
-            POINT point{};
-            GetCursorPos(&point);
-            listContext(point);
-        } else if (choiceAction()!=ChooseOnly) {
+        if (l == 1) { starRow(rows[visible[w]]); }
+        else {
+            SendMessageW(list,LB_SETCURSEL,w,0);
+            if (choiceAction()==ChooseOnly) return 0;
             if (auto row=selection()) {
                 if (settings.previews && !row->item.current()) {
                     pendingClick=row->item.stamp.id;
@@ -884,6 +986,7 @@ LRESULT App::dispatch(UINT message, WPARAM w, LPARAM l) {
         if (w == viewTimer) requestPreviews();
         if (w == scrollTimer) scrollFrame();
         if (w == pasteTimer) finishPaste();
+        if (w==compactNoticeTimer && compact) { SetWindowTextW(status,L""); ShowWindow(status,SW_HIDE); }
         if (w == hoverTimer && hoverArmed && hoverItem) {
             POINT p{};
             GetCursorPos(&p);
@@ -931,11 +1034,12 @@ LRESULT App::dispatch(UINT message, WPARAM w, LPARAM l) {
             SetTimer(window, historyTimer, 80, nullptr);
         return 0;
     case WM_HOTKEY:
+        if (recordingShortcut || (settingsWindow && GetForegroundWindow()==settingsWindow)) return 0;
         if (w == 10 + OpenKey) show(true);
         if (w == 10 + QuickKey) saveCurrent(false, GetClipboardSequenceNumber());
         if (w == 10 + PauseKey) togglePause();
         return 0;
-    case compactAction: show(true); return 0;
+    case compactAction: if (!recordingShortcut) show(true); return 0;
     case openExisting: show(false); return 0;
     case settingsGone:
         settingsWindow = nullptr;
@@ -970,6 +1074,7 @@ int App::run(bool startup) {
                  SWP_NOMOVE|SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOCOPYBITS);
     if (!(settings.startTray && trayAdded)) show(false);
     if (startup && background()) setStatus({});
+    BufferedPaintInit();
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
         if (tray && msg.hwnd==tray && msg.message==WM_KEYDOWN) {
@@ -982,6 +1087,7 @@ int App::run(bool startup) {
             continue;
         }
         if (viewer && viewer->contains(msg.hwnd) && IsDialogMessageW(viewer->handle(),&msg)) continue;
+        if (settingsWindow && settingsInput(settingsWindow,msg)) continue;
         if (settingsWindow && msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE &&
             (msg.hwnd == settingsWindow || IsChild(settingsWindow, msg.hwnd)) &&
             !SendMessageW(msg.hwnd, CB_GETDROPPEDSTATE, 0, 0)) {
@@ -1008,6 +1114,7 @@ int App::run(bool startup) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
+    BufferedPaintUnInit();
     rows.clear();
     return static_cast<int>(msg.wParam);
 }

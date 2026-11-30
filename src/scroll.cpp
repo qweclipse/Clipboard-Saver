@@ -38,7 +38,7 @@ void PixelScroll::wheel(int delta, int distance, uint64_t now, bool animate, uns
     started = now;
     running = true;
 }
-int App::rowHeight() const { return std::max(1,MulDiv(compact ? 86 : 112,dpi,96)); }
+int App::rowHeight() const { return std::max(1,MulDiv(compact ? 80 : 112,dpi,96)); }
 RECT App::historyRect(size_t index) const {
     RECT bounds{};
     GetClientRect(list,&bounds);
@@ -52,27 +52,29 @@ void App::syncScroll() {
     GetClientRect(list,&viewport);
     const int content = static_cast<int>(visible.size())*rowHeight();
     scroll.bounds(content-viewport.bottom);
-    SCROLLINFO info{sizeof info,SIF_PAGE|SIF_RANGE|SIF_POS|SIF_DISABLENOSCROLL};
-    info.nMax = std::max(0,content-1);
-    info.nPage = std::max<LONG>(1,viewport.bottom);
-    info.nPos = scroll.position;
-    SetScrollInfo(scrollbar,SB_CTL,&info,TRUE);
+    updateScrollbar(scrollbar,content,viewport.bottom,scroll.position);
     if (!scroll.running) KillTimer(window,scrollTimer);
 }
 void App::paintHistory(HDC dc, bool buffered) {
     if (!dc) return;
     RECT bounds{};
     GetClientRect(list,&bounds);
+    RECT dirty{};
+    GetClipBox(dc,&dirty);
+    IntersectRect(&dirty,&dirty,&bounds);
     HDC dest = dc;
-    auto buffer = buffered && bounds.right > 0 && bounds.bottom > 0
-        ? BeginBufferedPaint(dc,&bounds,BPBF_COMPATIBLEBITMAP,nullptr,&dest) : nullptr;
+    auto buffer = buffered && !IsRectEmpty(&dirty)
+        ? BeginBufferedPaint(dc,&dirty,BPBF_COMPATIBLEBITMAP,nullptr,&dest) : nullptr;
     if (!buffer) dest = dc;
     fill(dest,bounds,palette.back);
     const auto selection = SendMessageW(list,LB_GETCURSEL,0,0);
-    const size_t top = static_cast<size_t>(scroll.position/rowHeight());
+    const auto rowPixels=rowHeight();
+    const size_t top=static_cast<size_t>((scroll.position+std::max(0L,dirty.top))/rowPixels);
     for (size_t index = top; index < visible.size(); ++index) {
-        RECT rect=historyRect(index);
-        if (rect.top>=bounds.bottom) break;
+        RECT rect=bounds;
+        rect.top=static_cast<LONG>(index)*rowPixels-scroll.position;
+        rect.bottom=rect.top+rowPixels;
+        if (rect.top>=dirty.bottom) break;
         DRAWITEMSTRUCT item{};
         item.CtlID=List;
         item.itemID=static_cast<UINT>(index);
@@ -102,8 +104,7 @@ void App::scrollInput(int command, int delta) {
                      settings.smoothScroll && animations,settings.scrollDuration);
         smooth=scroll.running;
     } else {
-        SCROLLINFO bar{sizeof bar,SIF_TRACKPOS};
-        GetScrollInfo(scrollbar,SB_CTL,&bar);
+
         switch (command) {
         case SB_LINEUP: scroll.jump(before-MulDiv(36,dpi,96)); break;
         case SB_LINEDOWN: scroll.jump(before+MulDiv(36,dpi,96)); break;
@@ -111,7 +112,7 @@ void App::scrollInput(int command, int delta) {
         case SB_PAGEDOWN: scroll.jump(before+page); break;
         case SB_TOP: scroll.jump(0); break;
         case SB_BOTTOM: scroll.jump(scroll.limit); break;
-        case SB_THUMBPOSITION: case SB_THUMBTRACK: scroll.jump(bar.nTrackPos); break;
+        case SB_THUMBPOSITION: case SB_THUMBTRACK: scroll.jump(delta); break;
         default: return;
         }
     }
@@ -119,7 +120,7 @@ void App::scrollInput(int command, int delta) {
         closeHover();
         highlightRow(-1,0);
         syncScroll();
-        InvalidateRect(list,nullptr,FALSE);
+        if (scroll.position!=before) InvalidateRect(list,nullptr,FALSE);
         if (smooth) {
             SetTimer(window,scrollTimer,15,nullptr);
         } else SetTimer(window,viewTimer,55,nullptr);
@@ -127,10 +128,11 @@ void App::scrollInput(int command, int delta) {
 }
 void App::scrollFrame() {
     if (!IsWindowVisible(window)) { scroll.jump(scroll.position); KillTimer(window,scrollTimer); return; }
-    const bool more=scroll.advance(GetTickCount64(),settings.scrollDuration);
+    const int before=scroll.position;
+    scroll.advance(GetTickCount64(),settings.scrollDuration);
     syncScroll();
-    InvalidateRect(list,nullptr,FALSE);
-    if (more) SetTimer(window,scrollTimer,15,nullptr);
+    if (scroll.position!=before) InvalidateRect(list,nullptr,FALSE);
+    if (scroll.running) SetTimer(window,scrollTimer,15,nullptr);
     else {
         journalEvent(LogLevel::Debug,"Scrolling","Wheel transition completed");
         SetTimer(window,viewTimer,45,nullptr);

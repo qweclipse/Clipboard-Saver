@@ -212,7 +212,7 @@ bool checkDigest(const std::vector<BYTE>& bytes,std::wstring_view hex) {
         towlower(hex[i*2+1])!=chars[output[i]&15]) return false;
     return true;
 }
-UpdateReport fetchUpdate(bool portable,std::stop_token stop) {
+UpdateReport fetchUpdate(bool portable,std::stop_token stop,std::wstring_view installedVersion) {
     UpdateReport report;
     SYSTEMTIME when{};
     GetLocalTime(&when);
@@ -222,7 +222,7 @@ UpdateReport fetchUpdate(bool portable,std::stop_token stop) {
     if (repo.empty()) { report.status=UpdateStatus::NotConfigured; return report; }
     try {
         report.release=parseRelease(fromUtf8(get(L"https://api.github.com/repos/"+repo+L"/releases/latest",true,2<<20,stop)),repo,portable);
-        report.status=!newerVersion(report.release.tag,version)?UpdateStatus::Current:
+        report.status=!newerVersion(report.release.tag,installedVersion)?UpdateStatus::Current:
                       report.release.asset?UpdateStatus::Available:UpdateStatus::NoAsset;
     } catch (const Failure& error) {
         report.status=error.state;
@@ -230,17 +230,18 @@ UpdateReport fetchUpdate(bool portable,std::stop_token stop) {
     } catch (...) { report.status=UpdateStatus::Invalid; }
     return report;
 }
-UpdateReport fetchAsset(UpdateReport report,std::stop_token stop) {
+UpdateReport fetchAsset(UpdateReport report,std::stop_token stop,
+                        std::wstring_view installedVersion,const fs::path& folder) {
     fs::path temp;
     try {
-        if (!report.release.asset || !newerVersion(report.release.tag,version)) throw Failure{UpdateStatus::NoAsset};
+        if (!report.release.asset || !newerVersion(report.release.tag,installedVersion)) throw Failure{UpdateStatus::NoAsset};
         const auto& asset=*report.release.asset;
         auto bytes=get(asset.url,false,static_cast<size_t>(asset.bytes),stop);
         if (bytes.size()!=asset.bytes || !checkDigest(bytes,asset.digest)) throw Failure{UpdateStatus::Checksum};
         const bool zip=asset.name.ends_with(L".zip");
         if (!supportedPackage(bytes,zip)) throw Failure{UpdateStatus::Invalid};
         if (stop.stop_requested()) throw Failure{UpdateStatus::Cancelled};
-        const auto dir=downloads();
+        const auto dir=folder.empty()?downloads():folder;
         ensureLocalDirectory(dir);
         GUID unique{};
         if (FAILED(CoCreateGuid(&unique))) throw Failure{UpdateStatus::Storage};

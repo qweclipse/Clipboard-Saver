@@ -2,6 +2,7 @@
 #include "app.h"
 #include <windowsx.h>
 #include <shellscalingapi.h>
+#include <uxtheme.h>
 
 namespace cs {
 namespace {
@@ -59,7 +60,13 @@ LRESULT CALLBACK trayProc(HWND window,UINT msg,WPARAM w,LPARAM l) {
     switch (msg) {
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: {
-        PAINTSTRUCT ps{}; auto dc=BeginPaint(window,&ps); tray->paint(window,dc); EndPaint(window,&ps);
+        PAINTSTRUCT ps{};
+        auto dc=BeginPaint(window,&ps);
+        HDC paint=dc;
+        auto buffer=IsRectEmpty(&ps.rcPaint)?nullptr:BeginBufferedPaint(dc,&ps.rcPaint,BPBF_COMPATIBLEBITMAP,nullptr,&paint);
+        tray->paint(window,buffer?paint:dc);
+        if (buffer) EndBufferedPaint(buffer,TRUE);
+        EndPaint(window,&ps);
         return 0;
     }
     case WM_PRINTCLIENT: tray->paint(window,reinterpret_cast<HDC>(w)); return 0;

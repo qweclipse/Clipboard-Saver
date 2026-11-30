@@ -16,11 +16,15 @@ enum Id {
     HelpAutoRun = 470, HelpText, HelpWin, HelpLayout, HelpPattern, HelpDuplicate, HelpTime, HelpMemory, HelpCache, HelpLog,
     SectionGeneral = 500, SectionModes, SectionKeys, SectionSaving, SectionMemory, SectionDiagnostics, SectionAbout, SectionPreview, SectionUpdates,
     PreviewMaster=600, HoverImages, HoverText, PreviewDelay, PreviewClose, PreviewSize, PreviewFade,
-    SmoothScroll, ScrollSpeed, ScrollDuration, UpdateInfo, UpdateCheck, UpdateDownload, UpdatePage, UpdateCancel, MainChoice, CompactChoice, RememberSize, LockSize, CompactAnchor, ResetGeometry
+    SmoothScroll, ScrollSpeed, ScrollDuration, UpdateInfo, UpdateCheck, UpdateDownload, UpdatePage, UpdateCancel, MainChoice, CompactChoice, RememberSize, LockSize, CompactAnchor, ResetGeometry,
+    SettingsBar=670, KeyReset=680, KeyOff=690, KeyStatus=700, NameDate=710, NameTime, NameMillis, NameType, NameNumber, NameDefault, NameSample, NameSuggestions
 };
 struct Field {
     HWND window;
-    int page, x, y, w, h;
+    int page,x,y,w,h;
+    bool combo,title;
+    RECT placed{};
+    UINT placedDpi{};
 };
 struct Group { int page; RECT bounds; };
 struct Hint {
@@ -41,22 +45,69 @@ constexpr Hint help[]{
 };
 class Options {
     App& app;
-    HWND owner, window{}, tips{};
+    HWND owner,window{},tips{}, track{},suggestions{},recordField{};
     UINT dpi = 96;
     int scroll = 0, selectedPage = 0, header = 58;
     UINT fontDpi{};
     HFONT font{}, heading{};
-    HBRUSH paper{}, backdrop{};
+    HBRUSH paper{},backdrop{},recordBrush{};
+    COLORREF recordColor{};
+    int tabWidths[9]{};
+    std::vector<unsigned> offered;
+    DWORD fragmentStart{}, fragmentEnd{};
     Palette colors{};
     std::vector<Field> fields;
     std::vector<Group> groups;
     Settings draft;
     bool loading = false;
+#ifdef CS_UI_FIXTURE
+    struct Timing {
+        unsigned calls{};
+        LONGLONG ticks{};
+        struct Sample {
+            Timing& timing;
+            LARGE_INTEGER begin{};
+            explicit Sample(Timing& timing) : timing(timing) { QueryPerformanceCounter(&begin); }
+            ~Sample() {
+                LARGE_INTEGER end{};
+                QueryPerformanceCounter(&end);
+                timing.ticks+=end.QuadPart-begin.QuadPart;
+                ++timing.calls;
+            }
+        };
+        LRESULT microseconds() const {
+            LARGE_INTEGER f{};
+            QueryPerformanceFrequency(&f);
+            return ticks*1000000/f.QuadPart;
+        }
+    } layoutTiming,paintTiming;
+    static inline HHOOK redrawHook{};
+    static inline HWND observedOptions{};
+    static inline unsigned childPaints{},childErases{};
+    static LRESULT CALLBACK countRedraw(int code,WPARAM w,LPARAM l) {
+        if (code==HC_ACTION) {
+            const auto& event=*reinterpret_cast<CWPSTRUCT*>(l);
+            if ((event.message==WM_PAINT || event.message==WM_ERASEBKGND) &&
+                GetParent(event.hwnd)==observedOptions) {
+                if (event.message==WM_PAINT) ++childPaints;
+                else ++childErases;
+            }
+        }
+        return CallNextHookEx(redrawHook,code,w,l);
+    }
+#endif
 
     void build();
     void layout();
     void fill();
     void updateTree();
+    void showSuggestions(bool verifyFocus=true);
+    void hideSuggestions();
+    void insertName(unsigned token,bool completion=false);
+    void beginRecord(HWND field);
+    void endRecord();
+    bool input(const MSG& msg);
+    void paintPage(HDC dc);
     void memoryStats();
     Settings values();
     void browse(bool logs = false);
@@ -71,6 +122,8 @@ class Options {
     void paintButton(const DRAWITEMSTRUCT&);
     LRESULT dispatch(UINT, WPARAM, LPARAM);
     static LRESULT CALLBACK procedure(HWND, UINT, WPARAM, LPARAM);
+    static LRESULT CALLBACK patternProc(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
+    static LRESULT CALLBACK suggestionProc(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
     static LRESULT CALLBACK capture(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     static LRESULT CALLBACK paintCheckbox(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     HWND add(int page, int id, const wchar_t* cls, const wchar_t* label, DWORD style, int x, int y, int w, int h);
@@ -86,13 +139,15 @@ public:
         if (heading) DeleteObject(heading);
         if (paper) DeleteObject(paper);
         if (backdrop) DeleteObject(backdrop);
+        if (recordBrush) DeleteObject(recordBrush);
     }
     static HWND create(HWND owner, App& app);
+    static bool handleInput(HWND hwnd,const MSG& msg);
 };
 
 HWND Options::add(int page, int id, const wchar_t* cls, const wchar_t* labelText, DWORD style, int x, int y, int w, int h) {
-    HWND child = control(window, cls, labelText, style, id);
-    fields.push_back({child, page, x, y, w, h});
+    HWND child = control(window, cls, labelText, style|WS_CLIPSIBLINGS, id);
+    fields.push_back({child,page,x,y,w,h,lstrcmpiW(cls,WC_COMBOBOXW)==0,id==-2});
     return child;
 }
 void Options::label(int page, const wchar_t* text, int x, int y, int w, int h) {
@@ -134,6 +189,12 @@ void Options::build() {
         CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, window, nullptr, GetModuleHandleW(nullptr), nullptr);
     SetWindowTheme(tips, L"", L"");
     updateTips();
+    track=control(window,WC_SCROLLBARW,L"",SBS_VERT|WS_TABSTOP,SettingsBar);
+    styleScrollbar(track,colors);
+    suggestions=control(window,WC_LISTBOXW,L"",LBS_NOTIFY|LBS_HASSTRINGS|LBS_OWNERDRAWFIXED|LBS_NOINTEGRALHEIGHT|WS_BORDER|WS_CLIPSIBLINGS,NameSuggestions);
+    SetWindowSubclass(suggestions,suggestionProc,1,reinterpret_cast<DWORD_PTR>(this));
+    ShowWindow(suggestions,SW_HIDE);
+    tabWidths[0]=0;
 
     group(0, S::StartupNotifications, 16, 60, 352, 187);
     checkbox(0, Autorun, tr(S::Autorun), 31, 101, 266);
@@ -161,19 +222,22 @@ void Options::build() {
     label(1, tr(S::FormatExplanation), 397, 153, 323, 65);
     label(1, tr(S::TextWarning), 397, 224, 323, 53);
 
-    group(2, S::Shortcuts, 16, 60, 720, 248);
+    group(2,S::Shortcuts,16,60,720,264);
     label(2, tr(S::ShortcutInstruction), 31, 99, 675);
     const wchar_t* keyNames[]{tr(S::OpenCompact), tr(S::SaveSelected), tr(S::QuickSave), tr(S::TogglePause)};
     for (int i = 0; i < KeyCount; ++i) {
         const int y = 134 + i * 40;
-        label(2, keyNames[i], 31, y+5, 451);
+        label(2,keyNames[i],31,y+5,326);
         auto child = add(2, KeyOpen+i, WC_EDITW, L"", WS_BORDER | WS_TABSTOP | ES_READONLY | ES_CENTER,
-                         497,y,221,29);
+                         364,y,169,29);
         SetWindowSubclass(child,capture,1,reinterpret_cast<DWORD_PTR>(this));
+        add(2,KeyReset+i,WC_BUTTONW,tr(S::KeyReset),WS_TABSTOP|BS_OWNERDRAW,541,y,84,29);
+        if (i!=OpenKey) add(2,KeyOff+i,WC_BUTTONW,tr(S::KeyDisable),WS_TABSTOP|BS_OWNERDRAW,633,y,87,29);
     }
-    group(2, S::CompactWindow, 16, 320, 720, 90);
-    checkbox(2, Replace, tr(S::ReplaceWinV), 31, 363, 622);
-    hint(2, HelpWin, 689, 363);
+    add(2,KeyStatus,WC_STATICW,L"",SS_LEFT|SS_ENDELLIPSIS,31,294,685,21);
+    group(2,S::CompactWindow,16,336,720,90);
+    checkbox(2, Replace, tr(S::ReplaceWinV), 31,379,622);
+    hint(2, HelpWin, 689,379);
 
     group(3, S::BaseFolder, 16, 60, 720, 88);
     add(3, Folder, WC_EDITW, L"", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, 31,102,544,29);
@@ -187,16 +251,25 @@ void Options::build() {
     label(3, tr(S::PreviewStructure), 31,324,317);
     add(3, Tree, WC_EDITW, L"", WS_BORDER | WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_READONLY,
         31,350,321,104);
-    group(3, S::ExportOptions, 382,160,354,311);
+    group(3,S::ExportOptions,382,160,354,489);
     label(3, tr(S::FilenamePattern), 397,203,268);
     hint(3, HelpPattern, 696,199);
     auto pattern = add(3, Pattern, WC_EDITW,L"",WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL,397,228,323,28);
-    SendMessageW(pattern, EM_SETLIMITTEXT,160,0);
-    label(3, tr(S::Duplicates), 397,275,264);
-    hint(3, HelpDuplicate,696,271);
-    combo(3, Duplicate,397,300,323, {tr(S::DedupOff),tr(S::DedupConsecutive),tr(S::DedupAny)});
-    label(3, tr(S::NameCollision),397,348,314);
-    combo(3, Collision,397,373,323, {tr(S::UniqueSuffix),tr(S::AbortSave)});
+    SendMessageW(pattern,EM_SETLIMITTEXT,160,0);
+    SetWindowSubclass(pattern,patternProc,1,reinterpret_cast<DWORD_PTR>(this));
+    constexpr S buttons[]{S::NameDate,S::NameTime,S::NameMillis,S::NameType,S::NameNumber,S::NameReset};
+    for (int i=0;i<6;++i) {
+        const int x=i==5?598:397+(i%3)*108;
+        add(3,NameDate+i,WC_BUTTONW,tr(buttons[i]),WS_TABSTOP|BS_OWNERDRAW,x,265+(i/3)*32,
+            i==5?122:i==4?89:i==3?99:104,27);
+    }
+    label(3,tr(S::NamePreview),397,335,323);
+    add(3,NameSample,WC_STATICW,L"",SS_LEFT,397,358,323,76);
+    label(3,tr(S::Duplicates),397,453,264);
+    hint(3,HelpDuplicate,696,449);
+    combo(3,Duplicate,397,478,323,{tr(S::DedupOff),tr(S::DedupConsecutive),tr(S::DedupAny)});
+    label(3,tr(S::NameCollision),397,529,314);
+    combo(3,Collision,397,554,323,{tr(S::UniqueSuffix),tr(S::AbortSave)});
 
     group(4, S::Performance,16,60,352,272);
     label(4,tr(S::SoftMemoryLimit),31,103,283);
@@ -296,61 +369,76 @@ void Options::build() {
 
 
 void Options::layout() {
+#ifdef CS_UI_FIXTURE
+    Timing::Sample sample(layoutTiming);
+#endif
     RECT rect{};
     GetClientRect(window,&rect);
-    const int width = MulDiv(rect.right,96,dpi), height = MulDiv(rect.bottom,96,dpi);
-    if (width <= 0 || height <= 0) return;
-    if (fontDpi != dpi) {
-        if (font) DeleteObject(font);
-        if (heading) DeleteObject(heading);
-        font = uiFont(dpi);
-        heading = uiFont(dpi,true,11);
-        fontDpi = dpi;
-        for (HWND child = GetWindow(window,GW_CHILD); child; child = GetWindow(child,GW_HWNDNEXT))
+    const int rawWidth=MulDiv(rect.right,96,dpi),height=MulDiv(rect.bottom,96,dpi);
+    if (rawWidth<40 || height<80) return;
+    const int width=rawWidth-15;
+    if (fontDpi!=dpi || !tabWidths[0]) {
+        if (fontDpi!=dpi) {
+            if (font) DeleteObject(font);
+            if (heading) DeleteObject(heading);
+            font=uiFont(dpi);
+            heading=uiFont(dpi,true,11);
+            fontDpi=dpi;
+        }
+        for (HWND child=GetWindow(window,GW_CHILD);child;child=GetWindow(child,GW_HWNDNEXT))
             SendMessageW(child,WM_SETFONT,reinterpret_cast<WPARAM>(font),FALSE);
+        for (const auto& field:fields) {
+            if (field.title) SendMessageW(field.window,WM_SETFONT,reinterpret_cast<WPARAM>(heading),FALSE);
+            if (field.combo) {
+                SendMessageW(field.window,CB_SETITEMHEIGHT,static_cast<WPARAM>(-1),MulDiv(23,dpi,96));
+                SendMessageW(field.window,CB_SETITEMHEIGHT,0,MulDiv(26,dpi,96));
+            }
+        }
+        for (int id=SectionGeneral;id<=SectionUpdates;++id)
+            tabWidths[id-SectionGeneral]=MulDiv(measureText(font,controlText(GetDlgItem(window,id))),96,dpi)+15;
         updateTips();
     }
-    int x = 16, y = 12;
-    for (int id = SectionGeneral; id <= SectionUpdates; ++id) {
-        HWND section = GetDlgItem(window,id);
-        const int w = MulDiv(measureText(font,controlText(section)),96,dpi) + 15;
-        if (x + w > width - 15 && x > 16) { x = 16; y += 37; }
-        moveControl(window,id,x,y,w,31,dpi);
-        InvalidateRect(section,nullptr,FALSE);
-        x += w+6;
+    hideSuggestions();
+    ChildLayout batch(window);
+    auto place=[&](int id,int x,int y,int w,int h){batch.place(GetDlgItem(window,id),x,y,w,h,dpi);};
+    int x=16,y=12;
+    for (int id=SectionGeneral;id<=SectionUpdates;++id) {
+        int w=tabWidths[id-SectionGeneral];
+        if (x+w>width-15 && x>16) { x=16; y+=37; }
+        place(id,x,y,w,31);
+        x+=w+6;
     }
-    header = y+46;
-    int bottom = 0;
-    for (const auto& g : groups) if (g.page == selectedPage) bottom = std::max(bottom,static_cast<int>(g.bounds.bottom));
-    const int maxScroll = std::max(0,bottom + header - 58 + 63 - height);
-    scroll = std::clamp(scroll,0,maxScroll);
-    SCROLLINFO bar{sizeof bar,SIF_RANGE | SIF_PAGE | SIF_POS};
-    bar.nMax = maxScroll ? maxScroll+59 : 0;
-    bar.nPage = 60;
-    bar.nPos = scroll;
-    SetScrollInfo(window,SB_VERT,&bar,TRUE);
-    auto scale = [&](int v) { return MulDiv(v,width,752); };
-    for (const auto& field : fields) {
-        const int fy = field.y + header - 58 - scroll;
-        wchar_t type[20]{};
-        GetClassNameW(field.window,type,static_cast<int>(std::size(type)));
-        const bool isCombo = lstrcmpiW(type,WC_COMBOBOXW)==0;
-        const int actual = isCombo ? 29 : field.h;
-        MoveWindow(field.window,MulDiv(scale(field.x),dpi,96),MulDiv(fy,dpi,96),
-            MulDiv(scale(field.w),dpi,96),MulDiv(field.h,dpi,96),TRUE);
-        const bool isTitle = GetDlgCtrlID(field.window) == -2;
-        SendMessageW(field.window,WM_SETFONT,reinterpret_cast<WPARAM>(isTitle ? heading : font),FALSE);
-        if (isCombo) {
-            SendMessageW(field.window,CB_SETITEMHEIGHT,static_cast<WPARAM>(-1),MulDiv(23,dpi,96));
-            SendMessageW(field.window,CB_SETITEMHEIGHT,0,MulDiv(26,dpi,96));
+    header=y+46;
+    int bottom=0;
+    for (const auto& group:groups)
+        if (group.page==selectedPage) bottom=std::max(bottom,static_cast<int>(group.bounds.bottom));
+    const int maxScroll=std::max(0,bottom+header-58+63-height);
+    scroll=std::clamp(scroll,0,maxScroll);
+    const int page=std::max(1,height-header-53);
+    batch.place(track,width,header,15,page,dpi,maxScroll>0);
+    auto scale=[&](int v){return MulDiv(v,width,752);};
+    for (auto& field:fields) {
+        const int fy=field.y+header-58-scroll;
+        const int actual=field.combo?29:field.h;
+        const bool shown=field.page==selectedPage && fy>=header && fy+actual<=height-54;
+        if (!shown) {
+            if (field.placedDpi) batch.place(field.window,0,0,0,0,dpi,false);
+            field.placedDpi=0;
+            continue;
         }
-        ShowWindow(field.window,field.page == selectedPage && fy >= header &&
-                   fy + actual <= height-54 ? SW_SHOWNA : SW_HIDE);
+        RECT bounds{scale(field.x),fy,scale(field.w),field.h};
+        if (field.placedDpi!=dpi || !EqualRect(&bounds,&field.placed)) {
+            batch.place(field.window,bounds.left,bounds.top,bounds.right,bounds.bottom,dpi);
+            field.placed=bounds;
+            field.placedDpi=dpi;
+        }
     }
-    moveControl(window,Confirm,width-356,height-43,108,31,dpi);
-    moveControl(window,Apply,width-239,height-43,104,31,dpi);
-    moveControl(window,Cancel,width-126,height-43,110,31,dpi);
-    InvalidateRect(window,nullptr,TRUE);
+    place(Confirm,width-356,height-43,108,31);
+    place(Apply,width-239,height-43,104,31);
+    place(Cancel,width-126,height-43,110,31);
+    batch.apply();
+    updateScrollbar(track,maxScroll+page,page,scroll);
+    InvalidateRect(window,nullptr,FALSE);
 }
 
 void Options::fill() {
@@ -446,8 +534,16 @@ void Options::updateTree() {
         preview.pattern = controlText(GetDlgItem(window, Pattern));
         preview.layout = std::max(0, static_cast<int>(SendDlgItemMessageW(window, Layout, CB_GETCURSEL, 0, 0)));
         if (!absoluteLocal(preview.folder)) throw Error(tr(S::AbsoluteLocalPath));
-        SetDlgItemTextW(window, Tree, treePreview(preview).c_str());
-    } catch (...) { SetDlgItemTextW(window, Tree, errorText().c_str()); }
+        SYSTEMTIME now{};
+        GetLocalTime(&now);
+        SetDlgItemTextW(window,Tree,treePreview(preview,&now).c_str());
+        auto names=std::wstring(tr(S::Image))+L"  "+exportPath(preview,now,Kind::Image,1).filename().native()+
+            L"\r\n"+tr(S::Text)+L"  "+exportPath(preview,now,Kind::Text,1).filename().native();
+        SetDlgItemTextW(window,NameSample,names.c_str());
+    } catch (...) {
+        SetDlgItemTextW(window,Tree,tr(S::FinishName));
+        SetDlgItemTextW(window,NameSample,tr(S::FinishName));
+    }
 }
 void Options::memoryStats() {
     auto text = app.background() ? std::wstring(tr(S::WindowHidden)) :
@@ -480,6 +576,7 @@ void Options::browse(bool logs) {
     if (!logs) updateTree();
 }
 void Options::apply(bool close) {
+    endRecord();
     auto value = values();
     auto previous = language();
     std::wstring error;
@@ -556,43 +653,201 @@ void Options::diagnosticCommand(int id) {
     }
     diagnostics();
 }
-LRESULT CALLBACK Options::capture(HWND field, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR data) {
-    auto& self = *reinterpret_cast<Options*>(data);
-    if (msg == WM_GETDLGCODE && l) {
-        const auto* key = reinterpret_cast<MSG*>(l);
-        if (key->wParam != VK_TAB && key->wParam != VK_ESCAPE && key->wParam != VK_F4)
-            return DLGC_WANTALLKEYS;
+namespace {
+constexpr std::wstring_view tokens[]{L"date",L"time",L"ms",L"type",L"n",L"default"};
+constexpr S tokenLabels[]{S::TokenDate,S::TokenTime,S::TokenMillis,S::TokenType,S::TokenNumber,S::TokenDefault};
+std::wstring tokenText(unsigned token) { return L"{"+std::wstring(tokens[token])+L"}"; }
+std::wstring nameHint(unsigned token) { return tokenText(token)+L" — "+tr(tokenLabels[token]); }
+bool nameBoundary(wchar_t ch) { return ch==L'_' || ch==L'-' || ch==L' ' || ch==L'.'; }
+}
+void Options::hideSuggestions() {
+    if (suggestions && (GetWindowLongPtrW(suggestions,GWL_STYLE)&WS_VISIBLE)) ShowWindow(suggestions,SW_HIDE);
+}
+void Options::showSuggestions(bool verifyFocus) {
+    if (loading || selectedPage!=3 || !suggestions) return;
+    const auto edit=GetDlgItem(window,Pattern);
+    if (verifyFocus && GetFocus()!=edit) return;
+    DWORD left{},right{};
+    SendMessageW(edit,EM_GETSEL,reinterpret_cast<WPARAM>(&left),reinterpret_cast<LPARAM>(&right));
+    const auto current=controlText(edit);
+    if (left!=right || right>current.size()) { hideSuggestions(); return; }
+    auto start=left;
+    while (start && !nameBoundary(current[start-1]) && current[start-1]!=L'{' && current[start-1]!=L'}') --start;
+    bool braced=start && current[start-1]==L'{';
+    auto prefix=current.substr(start,right-start);
+    for (auto& ch:prefix) ch=static_cast<wchar_t>(towlower(ch));
+    if (prefix.empty() && !braced) { hideSuggestions(); return; }
+    offered.clear();
+    for (unsigned i=0;i<std::size(tokens);++i) {
+        const bool shortMillis=i==2 && prefix==L"ms";
+        if (tokens[i].starts_with(prefix) || shortMillis) offered.push_back(i);
     }
-    if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
-        UINT vk = static_cast<UINT>(w);
-        if (vk == VK_TAB || vk == VK_ESCAPE || (vk == VK_F4 && GetKeyState(VK_MENU) < 0))
-            return DefSubclassProc(field, msg, w, l);
-        if (vk == VK_CONTROL || vk == VK_SHIFT || vk == VK_MENU || vk == VK_LWIN || vk == VK_RWIN) return 0;
-        UINT mods = 0;
-        if (GetKeyState(VK_CONTROL) < 0) mods |= MOD_CONTROL;
-        if (GetKeyState(VK_MENU) < 0) mods |= MOD_ALT;
-        if (GetKeyState(VK_SHIFT) < 0) mods |= MOD_SHIFT;
-        if (GetKeyState(VK_LWIN) < 0 || GetKeyState(VK_RWIN) < 0) mods |= MOD_WIN;
-        auto index = GetDlgCtrlID(field) - KeyOpen;
-        if (mods && !(l & (1LL << 30))) {
-            self.draft.keys[index] = {mods, vk};
-            SetWindowTextW(field, keyLabel(self.draft.keys[index]).c_str());
+    if (offered.empty()) { hideSuggestions(); return; }
+    fragmentStart=braced?start-1:start;
+    fragmentEnd=right;
+    while (fragmentEnd<current.size() && !nameBoundary(current[fragmentEnd]) &&
+           current[fragmentEnd]!=L'{' && current[fragmentEnd]!=L'}') ++fragmentEnd;
+    if (braced && fragmentEnd<current.size() && current[fragmentEnd]==L'}') ++fragmentEnd;
+    SendMessageW(suggestions,LB_RESETCONTENT,0,0);
+    SendMessageW(suggestions,LB_SETITEMHEIGHT,0,MulDiv(26,dpi,96));
+    for (auto token:offered) {
+        auto label=nameHint(token);
+        SendMessageW(suggestions,LB_ADDSTRING,0,reinterpret_cast<LPARAM>(label.c_str()));
+    }
+    SendMessageW(suggestions,LB_SETCURSEL,0,0);
+    RECT rect{},client{};
+    GetWindowRect(edit,&rect);
+    MapWindowPoints(nullptr,window,reinterpret_cast<POINT*>(&rect),2);
+    GetClientRect(window,&client);
+    const int h=MulDiv(26*static_cast<int>(offered.size())+4,dpi,96);
+    const auto y=rect.bottom+h<=client.bottom-MulDiv(52,dpi,96)?rect.bottom:
+        std::max<LONG>(MulDiv(header,dpi,96),rect.top-h);
+    SetWindowPos(suggestions,HWND_TOP,rect.left,y,rect.right-rect.left,h,SWP_NOACTIVATE|SWP_SHOWWINDOW|SWP_NOCOPYBITS);
+}
+void Options::insertName(unsigned token,bool completion) {
+    const auto edit=GetDlgItem(window,Pattern);
+    const auto current=controlText(edit);
+    DWORD begin{},end{};
+    SendMessageW(edit,EM_GETSEL,reinterpret_cast<WPARAM>(&begin),reinterpret_cast<LPARAM>(&end));
+    std::wstring insert=tokenText(token);
+    if (completion) { begin=fragmentStart; end=fragmentEnd; }
+    else if (token==5) { begin=0; end=static_cast<DWORD>(current.size()); }
+    else {
+        begin=end;
+        if (GetKeyState(VK_SHIFT)>=0) {
+            if (begin && begin<=current.size() && !nameBoundary(current[begin-1])) insert.insert(0,1,L'_');
+            if (end<current.size() && !nameBoundary(current[end])) insert+=L'_';
         }
+    }
+    if (end>current.size() || begin>end || current.size()-end+begin+insert.size()>160) return;
+    hideSuggestions();
+    SendMessageW(edit,EM_SETSEL,begin,end);
+    SendMessageW(edit,EM_REPLACESEL,TRUE,reinterpret_cast<LPARAM>(insert.c_str()));
+#ifndef CS_UI_FIXTURE
+    SetFocus(edit);
+#endif
+    hideSuggestions();
+}
+LRESULT CALLBACK Options::patternProc(HWND field,UINT msg,WPARAM w,LPARAM l,UINT_PTR,DWORD_PTR data) {
+    auto self=reinterpret_cast<Options*>(data);
+    const auto result=DefSubclassProc(field,msg,w,l);
+    if (msg==WM_KEYUP && (w==VK_LEFT || w==VK_RIGHT || w==VK_HOME || w==VK_END)) self->showSuggestions();
+    if (msg==WM_LBUTTONUP || msg==WM_CHAR || msg==WM_PASTE || msg==WM_CUT || msg==WM_UNDO)
+        self->showSuggestions();
+    if (msg==WM_KILLFOCUS && reinterpret_cast<HWND>(w)!=self->suggestions) self->hideSuggestions();
+    return result;
+}
+LRESULT CALLBACK Options::suggestionProc(HWND list,UINT msg,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR data) {
+    auto self=reinterpret_cast<Options*>(data);
+    if (msg==WM_NCDESTROY) RemoveWindowSubclass(list,suggestionProc,id);
+    if (msg==WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+    if (msg==WM_LBUTTONUP) {
+        auto item=SendMessageW(list,LB_ITEMFROMPOINT,0,l);
+        if (!HIWORD(item) && LOWORD(item)<self->offered.size()) {
+            if (GetCapture()==list) ReleaseCapture();
+            self->insertName(self->offered[LOWORD(item)],true);
+            return 0;
+        }
+    }
+    return DefSubclassProc(list,msg,w,l);
+}
+void Options::beginRecord(HWND field) {
+    if (recordField==field) return;
+    if (recordField) endRecord();
+    recordField=field;
+    app.recordShortcut(true);
+    SetWindowTextW(field,tr(S::RecordingKeys));
+    SetDlgItemTextW(window,KeyStatus,tr(S::RecordKeys));
+    InvalidateRect(field,nullptr,TRUE);
+}
+void Options::endRecord() {
+    auto field=std::exchange(recordField,nullptr);
+    if (!field) return;
+    app.recordShortcut(false);
+    auto idx=GetDlgCtrlID(field)-KeyOpen;
+    if (idx>=0 && idx<KeyCount) SetWindowTextW(field,keyLabel(draft.keys[idx]).c_str());
+    SetDlgItemTextW(window,KeyStatus,L"");
+    InvalidateRect(field,nullptr,TRUE);
+}
+bool Options::input(const MSG& msg) {
+    if (msg.message!=WM_KEYDOWN && msg.message!=WM_SYSKEYDOWN) return false;
+    if (msg.hwnd==GetDlgItem(window,Pattern) && IsWindowVisible(suggestions)) {
+        const auto current=static_cast<int>(SendMessageW(suggestions,LB_GETCURSEL,0,0));
+        switch (msg.wParam) {
+        case VK_ESCAPE: hideSuggestions(); return true;
+        case VK_TAB: case VK_RETURN:
+            if (current>=0 && static_cast<size_t>(current)<offered.size()) insertName(offered[current],true);
+            return true;
+        case VK_UP: case VK_DOWN: {
+            const auto next=std::clamp(current+(msg.wParam==VK_UP?-1:1),0,static_cast<int>(offered.size())-1);
+            SendMessageW(suggestions,LB_SETCURSEL,next,0);
+            return true;
+        }
+        }
+    }
+    const auto id=GetDlgCtrlID(msg.hwnd);
+    if (msg.hwnd && IsChild(window,msg.hwnd) && id>=KeyOpen && id<KeyOpen+static_cast<int>(KeyCount)) {
+        if (recordField==msg.hwnd || msg.wParam==VK_RETURN || msg.wParam==VK_SPACE) {
+            SendMessageW(msg.hwnd,msg.message,msg.wParam,msg.lParam);
+            return true;
+        }
+    }
+    return false;
+}
+bool Options::handleInput(HWND hwnd,const MSG& msg) {
+    auto self=reinterpret_cast<Options*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
+    return self && (msg.hwnd==hwnd || IsChild(hwnd,msg.hwnd)) && self->input(msg);
+}
+LRESULT CALLBACK Options::capture(HWND field,UINT msg,WPARAM w,LPARAM l,UINT_PTR,DWORD_PTR data) {
+    auto& self=*reinterpret_cast<Options*>(data);
+    if (msg==WM_LBUTTONDOWN) {
+#ifndef CS_UI_FIXTURE
+        SetFocus(field);
+#endif
+        self.beginRecord(field);
         return 0;
     }
-    return DefSubclassProc(field, msg, w, l);
+    if (msg==WM_KILLFOCUS && self.recordField==field) self.endRecord();
+    if (msg==WM_GETDLGCODE && self.recordField==field) return DLGC_WANTALLKEYS;
+    if (msg==WM_KEYDOWN || msg==WM_SYSKEYDOWN) {
+        const auto vk=static_cast<UINT>(w);
+        if (self.recordField!=field) {
+            if (vk==VK_RETURN || vk==VK_SPACE) { self.beginRecord(field); return 0; }
+            return DefSubclassProc(field,msg,w,l);
+        }
+        if (vk==VK_ESCAPE) { self.endRecord(); return 0; }
+        if (vk==VK_CONTROL || vk==VK_SHIFT || vk==VK_MENU || vk==VK_LWIN || vk==VK_RWIN) return 0;
+        if (l&(1LL<<30)) return 0;
+        UINT mods=0;
+        if (GetKeyState(VK_CONTROL)<0) mods|=MOD_CONTROL;
+        if (GetKeyState(VK_MENU)<0) mods|=MOD_ALT;
+        if (GetKeyState(VK_SHIFT)<0) mods|=MOD_SHIFT;
+        if (GetKeyState(VK_LWIN)<0 || GetKeyState(VK_RWIN)<0) mods|=MOD_WIN;
+        if (!validShortcut({mods,vk})) {
+            SetDlgItemTextW(self.window,KeyStatus,tr(S::KeyReserved));
+            return 0;
+        }
+        self.draft.keys[GetDlgCtrlID(field)-KeyOpen]={mods,vk};
+        self.endRecord();
+        return 0;
+    }
+    return DefSubclassProc(field,msg,w,l);
 }
 void Options::paletteChanged() {
     colors = Palette::resolve(app.settings.theme);
     if (paper) DeleteObject(paper);
     if (backdrop) DeleteObject(backdrop);
+    if (recordBrush) DeleteObject(recordBrush);
     paper = CreateSolidBrush(colors.paper);
     backdrop = CreateSolidBrush(colors.back);
-    BOOL dark = GetRValue(colors.paper) < 128;
+    BOOL dark=GetRValue(colors.paper)<128;
+    recordColor=dark?RGB(35,72,55):RGB(219,242,224);
+    recordBrush=CreateSolidBrush(recordColor);
+    styleScrollbar(track,colors);
     DwmSetWindowAttribute(window,DWMWA_USE_IMMERSIVE_DARK_MODE,&dark,sizeof dark);
     SetWindowPos(window,nullptr,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_FRAMECHANGED);
     updateTips();
-    RedrawWindow(window,nullptr,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN|RDW_FRAME);
+    RedrawWindow(window,nullptr,nullptr,RDW_INVALIDATE|RDW_NOERASE|RDW_ALLCHILDREN|RDW_FRAME);
 }
 void Options::paintButton(const DRAWITEMSTRUCT& item) {
     const int id = static_cast<int>(item.CtlID);
@@ -725,7 +980,70 @@ LRESULT CALLBACK Options::paintCheckbox(HWND child, UINT msg, WPARAM w, LPARAM l
     if (msg == WM_PAINT) EndPaint(child, &paint);
     return 0;
 }
+void Options::paintPage(HDC dc) {
+#ifdef CS_UI_FIXTURE
+    Timing::Sample sample(paintTiming);
+#endif
+        RECT rect{};
+        GetClientRect(window, &rect);
+        FillRect(dc, &rect, backdrop);
+        const LONG footer = rect.bottom-MulDiv(52,dpi,96);
+        cs::fill(dc,{0,footer,rect.right,footer+1},colors.border);
+        const auto scaledX = [&](LONG pos) { return MulDiv(pos,rect.right-MulDiv(15,dpi,96),752); };
+        const auto scaledY = [&](LONG pos) { return MulDiv(pos+header-58-scroll,dpi,96); };
+        int clip = SaveDC(dc);
+        if (clip) {
+            IntersectClipRect(dc,0,MulDiv(header,dpi,96),rect.right,footer);
+            for (const auto& g : groups) if (g.page == selectedPage) {
+                const LONG top = scaledY(g.bounds.top), bottom = scaledY(g.bounds.bottom);
+                const int contentTop = MulDiv(header,dpi,96);
+                if (top < contentTop && bottom - contentTop < MulDiv(48,dpi,96)) continue;
+                rounded(dc,{scaledX(g.bounds.left),top,scaledX(g.bounds.right),bottom},
+                        MulDiv(13,dpi,96),colors.paper,colors.border);
+            }
+            RestoreDC(dc,clip);
+        }
+}
 LRESULT Options::dispatch(UINT msg, WPARAM w, LPARAM l) {
+#ifdef CS_UI_FIXTURE
+    if (msg==WM_APP+116) {
+        switch (w) {
+        case 0:
+            layoutTiming={};
+            paintTiming={};
+            childPaints=childErases=0;
+            observedOptions=window;
+            redrawHook=SetWindowsHookExW(WH_CALLWNDPROC,countRedraw,nullptr,GetCurrentThreadId());
+            return redrawHook!=nullptr;
+        case 1: return layoutTiming.calls;
+        case 2: return layoutTiming.microseconds();
+        case 3: return paintTiming.calls;
+        case 4: return paintTiming.microseconds();
+        case 5: return childPaints;
+        case 6:
+            if (redrawHook) UnhookWindowsHookEx(redrawHook);
+            redrawHook=nullptr;
+            observedOptions=nullptr;
+            return childErases;
+        }
+    }
+#endif
+#ifdef CS_UI_FIXTURE
+    if (msg==WM_APP+117) {
+        const auto field=GetDlgItem(window,LOWORD(w));
+        if (HIWORD(w)==1) { showSuggestions(false); return offered.size(); }
+        if (HIWORD(w)==2) return field==recordField;
+        BYTE before[256]{},keys[256]{};
+        GetKeyboardState(before);
+        if (HIWORD(l)&MOD_CONTROL) keys[VK_CONTROL]=0x80;
+        if (HIWORD(l)&MOD_SHIFT) keys[VK_SHIFT]=0x80;
+        if (HIWORD(l)&MOD_ALT) keys[VK_MENU]=0x80;
+        SetKeyboardState(keys);
+        const bool used=settingsInput(window,MSG{field,WM_KEYDOWN,LOWORD(l),0});
+        SetKeyboardState(before);
+        return used;
+    }
+#endif
     switch (msg) {
     case WM_CREATE:
         dpi = GetDpiForWindow(window);
@@ -734,7 +1052,12 @@ LRESULT Options::dispatch(UINT msg, WPARAM w, LPARAM l) {
         layout();
         return 0;
     case WM_APP+30: updatePanel(); return 0;
-    case WM_SIZE: if (GetDlgItem(window, SectionGeneral)) layout(); return 0;
+    case WM_WINDOWPOSCHANGING: {
+        auto pos=reinterpret_cast<WINDOWPOS*>(l);
+        if (!(pos->flags&SWP_NOSIZE)) pos->flags|=SWP_NOCOPYBITS;
+        break;
+    }
+    case WM_SIZE: if (w!=SIZE_MINIMIZED && track) layout(); return 0;
     case WM_GETMINMAXINFO: {
         auto size = reinterpret_cast<MINMAXINFO*>(l);
         MONITORINFO monitor{sizeof monitor};
@@ -751,15 +1074,17 @@ LRESULT Options::dispatch(UINT msg, WPARAM w, LPARAM l) {
         layout();
         return 0;
     }
+    case styledScroll:
+        if (reinterpret_cast<HWND>(l)==track) { scroll=static_cast<int>(w); layout(); }
+        return 0;
     case WM_VSCROLL: {
-        SCROLLINFO info{sizeof info, SIF_ALL};
-        GetScrollInfo(window, SB_VERT, &info);
         switch (LOWORD(w)) {
         case SB_LINEUP: scroll -= 24; break;
         case SB_LINEDOWN: scroll += 24; break;
         case SB_PAGEUP: scroll -= 68; break;
         case SB_PAGEDOWN: scroll += 68; break;
-        case SB_THUMBTRACK: scroll = info.nTrackPos; break;
+        case SB_TOP: scroll=0; break;
+        case SB_BOTTOM: scroll=100000; break;
         default: return 0;
         }
         layout();
@@ -770,43 +1095,43 @@ LRESULT Options::dispatch(UINT msg, WPARAM w, LPARAM l) {
         if (w == VK_PRIOR || w == VK_NEXT) { scroll += w == VK_PRIOR ? -70 : 70; layout(); return 0; }
         break;
     case WM_SETTINGCHANGE: case WM_SYSCOLORCHANGE: paletteChanged(); return 0;
-    case WM_PRINTCLIENT: case WM_ERASEBKGND: {
-        RECT rect{};
-        GetClientRect(window, &rect);
-        HDC dc = reinterpret_cast<HDC>(w);
-        FillRect(dc, &rect, backdrop);
-        const LONG footer = rect.bottom-MulDiv(52,dpi,96);
-        cs::fill(dc,{0,footer,rect.right,footer+1},colors.border);
-        const auto scaledX = [&](LONG pos) { return MulDiv(pos,rect.right,752); };
-        const auto scaledY = [&](LONG pos) { return MulDiv(pos+header-58-scroll,dpi,96); };
-        int clip = SaveDC(dc);
-        if (clip) {
-            IntersectClipRect(dc,0,MulDiv(header,dpi,96),rect.right,footer);
-            for (const auto& g : groups) if (g.page == selectedPage) {
-                const LONG top = scaledY(g.bounds.top), bottom = scaledY(g.bounds.bottom);
-                const int contentTop = MulDiv(header,dpi,96);
-                if (top < contentTop && bottom - contentTop < MulDiv(48,dpi,96)) continue;
-                rounded(dc,{scaledX(g.bounds.left),top,scaledX(g.bounds.right),bottom},
-                        MulDiv(13,dpi,96),colors.paper,colors.border);
-            }
-            RestoreDC(dc,clip);
-        }
-        return 1;
+    case WM_ERASEBKGND: return 1;
+    case WM_PRINTCLIENT: paintPage(reinterpret_cast<HDC>(w)); return 0;
+    case WM_PAINT: {
+        PAINTSTRUCT ps{};
+        auto dc=BeginPaint(window,&ps);
+        HDC paint=dc;
+        auto buffer=IsRectEmpty(&ps.rcPaint)?nullptr:BeginBufferedPaint(dc,&ps.rcPaint,BPBF_COMPATIBLEBITMAP,nullptr,&paint);
+        paintPage(buffer?paint:dc);
+        if (buffer) EndBufferedPaint(buffer,TRUE);
+        EndPaint(window,&ps);
+        return 0;
     }
     case WM_CTLCOLORSTATIC: case WM_CTLCOLOREDIT: case WM_CTLCOLORLISTBOX: {
         auto dc = reinterpret_cast<HDC>(w);
         SetTextColor(dc, colors.ink);
-        SetBkColor(dc, colors.paper);
-        return reinterpret_cast<LRESULT>(paper);
+        const bool captureActive=recordField && reinterpret_cast<HWND>(l)==recordField;
+        SetBkColor(dc,captureActive?recordColor:colors.paper);
+        return reinterpret_cast<LRESULT>(captureActive?recordBrush:paper);
     }
     case WM_DRAWITEM: {
         const auto& item = *reinterpret_cast<DRAWITEMSTRUCT*>(l);
         if (item.CtlType == ODT_COMBOBOX) paintComboItem(item);
-        else paintButton(item);
+        else if (item.CtlType==ODT_LISTBOX && item.hwndItem==suggestions) {
+            if (item.itemID==static_cast<UINT>(-1) || item.itemID>=offered.size()) return TRUE;
+            const bool selected=(item.itemState&ODS_SELECTED)!=0;
+            cs::fill(item.hDC,item.rcItem,selected?colors.selected:colors.paper);
+            auto old=SelectObject(item.hDC,font);
+            auto r=item.rcItem;
+            r.left+=MulDiv(7,dpi,96);
+            putText(item.hDC,nameHint(offered[item.itemID]),r,DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS,colors.ink);
+            SelectObject(item.hDC,old);
+        } else paintButton(item);
         return TRUE;
     }
     case WM_MEASUREITEM: {
         auto item = reinterpret_cast<MEASUREITEMSTRUCT*>(l);
+        if (item->CtlType==ODT_LISTBOX && item->CtlID==NameSuggestions) { item->itemHeight=MulDiv(27,dpi,96); return TRUE; }
         if (item->CtlType == ODT_COMBOBOX) { item->itemHeight = MulDiv(25,dpi,96); return TRUE; }
         break;
     }
@@ -818,6 +1143,16 @@ LRESULT Options::dispatch(UINT msg, WPARAM w, LPARAM l) {
             return 0;
         }
         if (HIWORD(w) == BN_CLICKED) {
+            const auto id=LOWORD(w);
+            if (id>=NameDate && id<=NameDefault) { insertName(id-NameDate); return 0; }
+            if ((id>=KeyReset && id<KeyReset+static_cast<int>(KeyCount)) || (id>KeyOff && id<KeyOff+static_cast<int>(KeyCount))) {
+                endRecord();
+                const bool reset=id<KeyOff;
+                const auto index=id-(reset?KeyReset:KeyOff);
+                draft.keys[index]=reset?Settings::defaults().keys[index]:Key{};
+                SetDlgItemTextW(window,KeyOpen+index,keyLabel(draft.keys[index]).c_str());
+                return 0;
+            }
             if (LOWORD(w) >= SectionGeneral && LOWORD(w) <= SectionUpdates) {
                 selectedPage = LOWORD(w) - SectionGeneral;
                 scroll = 0;
@@ -855,7 +1190,7 @@ LRESULT Options::dispatch(UINT msg, WPARAM w, LPARAM l) {
         }
         return 0;
     case WM_CLOSE: DestroyWindow(window); return 0;
-    case WM_DESTROY: PostMessageW(owner, settingsGone, 0, 0); return 0;
+    case WM_DESTROY: endRecord(); PostMessageW(owner,settingsGone,0,0); return 0;
     default: break;
     }
     return DefWindowProcW(window,msg,w,l);
@@ -898,7 +1233,7 @@ HWND Options::create(HWND owner, App& app) {
     UINT dpi = IsWindowVisible(owner) ? GetDpiForWindow(owner) : GetDpiForSystem();
     RECT bounds{0, 0, MulDiv(752, dpi, 96), MulDiv(581, dpi, 96)};
     const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MAXIMIZEBOX |
-        WS_CLIPCHILDREN | WS_VSCROLL;
+        WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
     AdjustWindowRectExForDpi(&bounds, style, FALSE, WS_EX_CONTROLPARENT, dpi);
     auto width = std::min(bounds.right - bounds.left, monitor.rcWork.right - monitor.rcWork.left);
     auto height = std::min(bounds.bottom - bounds.top, monitor.rcWork.bottom - monitor.rcWork.top);
@@ -919,4 +1254,5 @@ HWND Options::create(HWND owner, App& app) {
 }
 }
 HWND createSettings(HWND owner, App& app) { return Options::create(owner, app); }
+bool settingsInput(HWND hwnd,const MSG& msg) { return Options::handleInput(hwnd,msg); }
 }

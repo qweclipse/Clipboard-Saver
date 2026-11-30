@@ -7,6 +7,7 @@
 #include <atomic>
 #include <filesystem>
 #include <optional>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -48,12 +49,13 @@ struct Key {
 };
 enum KeyIndex { OpenKey, SaveKey, QuickKey, PauseKey, KeyCount };
 std::wstring keyLabel(Key key);
+bool validShortcut(Key key);
 
 enum ChoiceAction { ChooseOnly, CopyItem, PasteItem };
 enum WindowPlacement { WindowAuto, WindowCaret, WindowMouse, WindowLast, WindowCorner };
 
 struct Settings {
-    static constexpr unsigned currentSchema = 2;
+    static constexpr unsigned currentSchema = 3;
     unsigned schema = 0;
     fs::path folder;
     fs::path logFolder;
@@ -84,7 +86,7 @@ bool autorunEnabled();
 
 enum class Kind { Text, Image };
 fs::path exportPath(const Settings& settings, SYSTEMTIME time, Kind kind, unsigned serial);
-std::wstring treePreview(const Settings& settings);
+std::wstring treePreview(const Settings& settings,const SYSTEMTIME* sampleTime=nullptr);
 struct Stamp {
     SYSTEMTIME time{};
     std::wstring id;
@@ -122,7 +124,7 @@ class FileSaver {
     struct Record { std::wstring hash; fs::path file; };
     fs::path indexPath;
     std::vector<Record> records;
-    unsigned serial = 0;
+    std::map<fs::path,unsigned> nextNumbers;
     Record last;
     bool loaded = false;
 

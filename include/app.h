@@ -21,9 +21,12 @@ inline constexpr UINT trayMessage = WM_APP + 21;
 inline constexpr UINT historyTimer = 1;
 inline constexpr UINT viewTimer = 2;
 inline constexpr UINT historyTimeout = 4;
-inline constexpr UINT scrollTimer = 5, hoverTimer = 6, closeTimer = 7, copyTimer = 8, pasteTimer = 9;
+inline constexpr UINT scrollTimer = 5, hoverTimer = 6, closeTimer = 7, copyTimer = 8, pasteTimer = 9, compactNoticeTimer=10;
 inline constexpr UINT stopForInstall = WM_APP+25, previewLeave = WM_APP+26, updateReady = WM_APP+27, trayGone = WM_APP+28;
 inline constexpr UINT resourceIcon = 100;
+
+inline constexpr UINT styledScroll=WM_APP+31;
+bool settingsInput(HWND settings,const MSG& msg);
 
 enum Control {
     Manual = 101, Automatic, SearchBox, Refresh, SettingsButton, List, Status, SystemSettings,
@@ -47,7 +50,19 @@ HBITMAP iconBitmap(Glyph glyph,int size,COLORREF color);
 int measureText(HFONT font, std::wstring_view value);
 bool hovered(HWND window);
 RECT cardBounds(RECT row, UINT dpi);
-RECT cardAction(RECT card, UINT dpi, int action);
+RECT cardAction(RECT card,UINT dpi,int action,bool compact);
+RECT cardThumbnail(RECT card,UINT dpi,bool compact,bool image);
+void styleScrollbar(HWND window,const Palette& palette);
+void updateScrollbar(HWND window,int content,int page,int position);
+class ChildLayout {
+    struct Child { HWND window; RECT bounds; UINT flags; };
+    HWND parent;
+    std::vector<Child> children;
+public:
+    explicit ChildLayout(HWND parent) : parent(parent) {}
+    void place(HWND child,int x,int y,int width,int height,UINT dpi,bool shown=true);
+    void apply();
+};
 HWND control(HWND host, const wchar_t* cls, const wchar_t* label, DWORD style, int id, DWORD ex = 0);
 std::wstring controlText(HWND window);
 void moveControl(HWND parent, int id, int x, int y, int width, int height, UINT dpi,bool redraw=true);
@@ -71,7 +86,7 @@ struct Row {
 };
 class App {
     HWND window{}, list{}, edit{}, status{}, scrollbar{}, tray{};
-    HWND settingsWindow{};
+    HWND settingsWindow{}, tips{};
     UINT dpi = 96, taskbarCreated{};
     HFONT font{}, bold{};
     HBRUSH pane{}, backBrush{};
@@ -91,6 +106,10 @@ class App {
     std::atomic_uint generation{0};
     HHOOK hook{};
     bool hotkeys[KeyCount]{};
+#ifdef CS_UI_FIXTURE
+    bool fixtureHotkeys{};
+    unsigned fixtureCopies{},fixturePastes{},fixtureMenus{};
+#endif
     winrt::event_token historySubscription{}, enabledSubscription{};
     bool historyEvents{}, enabledEvents{};
     winrt::Windows::Foundation::IAsyncOperation<dt::ClipboardHistoryItemsResult> history{nullptr};
@@ -103,7 +122,9 @@ class App {
     std::wstring query;
     S sourceStatus = S::HistorySource;
     int hoverRow = -1, hoverAction = 0;
-    int toolbarHeight = 59;
+    int toolbarHeight=59;
+    int toolbarWidths[5]{};
+    bool recordingShortcut{};
     RECT searchFrame{};
     PixelScroll scroll;
     std::unique_ptr<Viewer> viewer;
@@ -187,6 +208,7 @@ class App {
 public:
     Settings settings;
     bool applied(const Settings& value, std::wstring& error);
+    void recordShortcut(bool active);
     bool background() const { return !IsWindowVisible(window); }
     bool isPaused() const { return paused; }
     std::wstring diagnosticInfo() const;

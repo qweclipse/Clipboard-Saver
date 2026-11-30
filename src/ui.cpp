@@ -99,10 +99,18 @@ RECT cardBounds(RECT r, UINT dpi) {
     r.left += px(1); r.right -= px(9); r.top += px(5); r.bottom -= px(5);
     return r;
 }
-RECT cardAction(RECT card, UINT dpi, int action) {
-    const int step = MulDiv(33,dpi,96), edge = MulDiv(6,dpi,96), y = card.top + MulDiv(9,dpi,96);
-    LONG right = card.right - edge - (action == 1 ? step : 0);
-    return {right - step, y, right, y + step};
+RECT cardAction(RECT card,UINT dpi,int action,bool compact) {
+    auto px=[dpi](int v){return MulDiv(v,dpi,96);};
+    const int size=px(compact?28:33);
+    LONG right=card.right-px(6)-(compact?0:action==1?size:0);
+    LONG y=card.top+px(compact?5:9)+(compact && action==2?size+px(3):0);
+    return {right-size,y,right,y+size};
+}
+RECT cardThumbnail(RECT card,UINT dpi,bool compact,bool image) {
+    auto px=[dpi](int v){return MulDiv(v,dpi,96);};
+    const auto width=std::min<LONG>(px(compact?112:146),(card.right-card.left)*3/10);
+    return {card.left+px(10),card.top+px(compact?7:10),
+        card.left+(image?width:px(compact?67:83)),card.bottom-px(compact?7:10)};
 }
 
 void App::updateTheme() {
@@ -119,59 +127,74 @@ void App::updateTheme() {
         SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
     BOOL dark = GetRValue(palette.back) < 128;
     DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof dark);
-    SendMessageW(list, LB_SETITEMHEIGHT, 0, MulDiv(compact ? 86 : 112, dpi, 96));
+    toolbarWidths[0]=0;
+    styleScrollbar(scrollbar,palette);
     RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
 }
 void App::layout() {
     RECT client{};
-    GetClientRect(window, &client);
-    int width = MulDiv(client.right, 96, dpi), height = MulDiv(client.bottom, 96, dpi);
-    const int side = compact ? 0 : 166;
-    const int manual = MulDiv(measureText(font, tr(S::Manual)), 96, dpi) + 43;
-    const int autoSave = MulDiv(measureText(font, tr(S::Automatic)), 96, dpi) + 43;
-    const int refresh = MulDiv(measureText(font, tr(S::Refresh)), 96, dpi) + 40;
-    const int searchLabel = MulDiv(measureText(font,tr(S::Search)),96,dpi);
-    const bool wrap = width < manual + autoSave + refresh + searchLabel + 146;
-    toolbarHeight = wrap ? 98 : 59;
-    const int listTop = toolbarHeight + 10;
-    moveControl(window, Manual, 14, 12, manual, 34, dpi,false);
-    moveControl(window, Automatic, 20 + manual, 12, autoSave, 34, dpi,false);
-    moveControl(window, SettingsButton, width - 52, 12, 38, 34, dpi,false);
-    const int searchX = wrap ? 14 : 29 + manual + autoSave;
-    const int searchY = wrap ? 55 : 12;
-    const int refreshX = width - (wrap ? 14 : 60) - refresh;
-    moveControl(window, SearchBox, searchX + 31, searchY + 8, refreshX - searchX - 48, 20, dpi,false);
-    searchFrame = {MulDiv(searchX,dpi,96),MulDiv(searchY,dpi,96),
-                   MulDiv(refreshX-7,dpi,96),MulDiv(searchY+34,dpi,96)};
-    moveControl(window, Refresh, refreshX, searchY, refresh, 34, dpi,false);
-    for (int id = All; id <= Recent; ++id) {
-        ShowWindow(GetDlgItem(window, id), compact ? SW_HIDE : SW_SHOWNA);
-        moveControl(window, id, 10, listTop + 4 + (id - All) * 37, side - 19, 34, dpi,false);
+    GetClientRect(window,&client);
+    const int width=MulDiv(client.right,96,dpi),height=MulDiv(client.bottom,96,dpi);
+    if (width<=0 || height<=0) return;
+    if (!toolbarWidths[0]) {
+        constexpr S captions[]{S::Manual,S::Automatic,S::Refresh,S::Search,S::WindowsSettings};
+        for (size_t i=0;i<std::size(captions);++i)
+            toolbarWidths[i]=MulDiv(measureText(font,tr(captions[i])),96,dpi);
     }
-    moveControl(window, List, side + 10, listTop, width - side - 34, height - listTop - 51, dpi,false);
-    moveControl(window, Scrollbar, width - 23, listTop, 16, height - listTop - 51, dpi,false);
-    const int systemWidth = MulDiv(measureText(font, tr(S::WindowsSettings)), 96, dpi) + 43;
-    moveControl(window, Status, 14, height - 23, width - (systemLink ? systemWidth + 33 : 28), 18, dpi,false);
-    moveControl(window, SystemSettings, width - systemWidth - 15, height - 27, systemWidth, 23, dpi,false);
-    SendMessageW(list, LB_SETITEMHEIGHT, 0, MulDiv(compact ? 86 : 112, dpi, 96));
+    ChildLayout batch(window);
+    auto place=[&](int id,int x,int y,int w,int h,bool shown=true) {
+        batch.place(GetDlgItem(window,id),x,y,w,h,dpi,shown);
+    };
+    const int side=compact?0:166, margin=compact?9:14, gap=compact?6:8, button=34;
+    const int manual=toolbarWidths[0]+(compact?39:43), autoSave=toolbarWidths[1]+(compact?39:43);
+    const int refresh=compact?34:toolbarWidths[2]+40;
+    const bool wrap=width<manual+autoSave+refresh+toolbarWidths[3]+(compact?115:135);
+    toolbarHeight=wrap?91:54;
+    const int systemHeight=systemLink && compact?32:0;
+    const int listTop=toolbarHeight+(compact?5:10)+systemHeight;
+    const int footer=compact?5:51;
+    const int scrollbarWidth=14;
+    place(Manual,margin,10,manual,button);
+    place(Automatic,margin+manual+gap,10,autoSave,button);
+    const int settingsX=width-margin-38;
+    place(SettingsButton,settingsX,10,38,button);
+    const int searchX=wrap?margin:margin+manual+autoSave+2*gap;
+    const int searchY=wrap?49:10;
+    const int refreshX=(wrap?width-margin:settingsX-gap)-refresh;
+    searchFrame={MulDiv(searchX,dpi,96),MulDiv(searchY,dpi,96),
+        MulDiv(std::max(searchX+1,refreshX-gap),dpi,96),MulDiv(searchY+button,dpi,96)};
+    place(SearchBox,searchX+28,searchY+7,refreshX-searchX-gap-33,20);
+    place(Refresh,refreshX,searchY,refresh,button);
+    for (int id=All;id<=Recent;++id)
+        place(id,10,listTop+4+(id-All)*37,side-19,34,!compact);
+    place(List,side+margin,listTop,width-side-margin*2-scrollbarWidth,height-listTop-footer);
+    place(Scrollbar,width-margin-scrollbarWidth,listTop,scrollbarWidth,height-listTop-footer);
+    const int systemWidth=toolbarWidths[4]+43;
+    place(SystemSettings,width-systemWidth-margin,compact?toolbarHeight+4:height-27,systemWidth,25,systemLink);
+    place(Status,margin,compact?listTop:height-23,width-(systemLink&&!compact?systemWidth+33:margin*2),
+          compact?26:18,GetWindowTextLengthW(status)>0);
+    batch.apply();
+    const auto row=rowHeight();
+    if (SendMessageW(list,LB_GETITEMHEIGHT,0,0)!=row) SendMessageW(list,LB_SETITEMHEIGHT,0,row);
     syncScroll();
-    RedrawWindow(window,nullptr,nullptr,RDW_INVALIDATE|RDW_NOERASE|RDW_ALLCHILDREN);
-    if (IsWindowVisible(window) && !resizing) SetTimer(window, viewTimer, 70, nullptr);
+    InvalidateRect(window,nullptr,FALSE);
+    if (IsWindowVisible(window) && !resizing) SetTimer(window,viewTimer,70,nullptr);
 }
 void App::paintChrome(HDC dc) {
     const auto px = [this](int v) { return MulDiv(v,dpi,96); };
     RECT client{};
     GetClientRect(window, &client);
-    const LONG footer = client.bottom - px(49);
+    const LONG footer=client.bottom-(compact?0:px(49));
     const LONG top = px(toolbarHeight);
     fill(dc,client,palette.back);
     if (!compact) fill(dc,{0,top,px(166),footer},palette.sidebar);
     fill(dc,{0,top-1,client.right,top},palette.border);
     if (!compact) fill(dc,{px(166)-1,top,px(166),footer},palette.border);
+    rounded(dc,searchFrame,px(10),palette.paper,GetFocus()==edit?palette.accent:palette.border);
+    drawIcon(dc,Glyph::Search,searchFrame.left+px(8),searchFrame.top+px(9),px(16),palette.muted);
+    if (compact) return;
     fill(dc,{0,footer,client.right,client.bottom},palette.sidebar);
     fill(dc,{0,footer,client.right,footer+1},palette.border);
-    rounded(dc,searchFrame,px(10),palette.paper,GetFocus() == edit ? palette.accent : palette.border);
-    drawIcon(dc,Glyph::Search,searchFrame.left+px(9),searchFrame.top+px(9),px(16),palette.muted);
     drawIcon(dc,Glyph::Info,px(14),footer+px(8),px(15),palette.muted);
     auto old = SelectObject(dc,font);
     auto shortcut = keyLabel(settings.keys[OpenKey]);
@@ -239,9 +262,10 @@ void App::draw(const DRAWITEMSTRUCT& item) {
         case Recent: glyph = Glyph::Recent; break;
         }
         auto color = active ? palette.accent : palette.ink;
-        const int iconX = item.CtlID == SettingsButton ? (rect.right-px(17))/2 : rect.left+px(11);
+        const bool iconOnly=item.CtlID==SettingsButton || (compact && item.CtlID==Refresh);
+        const int iconX=iconOnly?(rect.left+rect.right-px(17))/2:rect.left+px(9);
         drawIcon(dc,glyph,iconX,(rect.top+rect.bottom-px(17))/2,px(17),color);
-        if (item.CtlID != SettingsButton) {
+        if (!iconOnly) {
             RECT label = rect;
             label.left += px(35);
             label.right -= px(4);
@@ -267,9 +291,7 @@ void App::draw(const DRAWITEMSTRUCT& item) {
     rect = cardBounds(rect,dpi);
     rounded(dc,rect,px(14),selected ? palette.selected : over ? palette.hover : palette.paper,
             selected ? palette.accent : palette.border);
-    const int imageWidth = compact ? px(91) : std::min<LONG>(px(146),(rect.right-rect.left)*3/10);
-    RECT thumb{rect.left+px(10),rect.top+px(10),rect.left+(row.item.image ? imageWidth : px(compact?67:83)),
-               rect.bottom-px(10)};
+    const auto thumb=cardThumbnail(rect,dpi,compact,row.item.image);
     rounded(dc,thumb,px(10),palette.placeholder,palette.placeholder);
     if (row.preview) {
         const auto& preview = *row.preview;
@@ -297,15 +319,15 @@ void App::draw(const DRAWITEMSTRUCT& item) {
         drawIcon(dc,row.item.image ? Glyph::Image : Glyph::Text,(thumb.left+thumb.right-size)/2,
                  (thumb.top+thumb.bottom-size)/2,size,palette.muted);
     }
-    const int textLeft = thumb.right+px(13), textRight = rect.right-px(73);
+    const int textLeft = thumb.right+px(compact?10:13), textRight=rect.right-px(compact?39:73);
     const auto label = row.snippet.empty() ? (row.item.current() ? tr(S::CurrentContents) :
         row.item.image ? tr(S::Image) : tr(row.details ? S::EmptyText : S::Text)) : row.snippet.c_str();
     SelectObject(dc,row.item.image || row.snippet.empty() ? bold : font);
     TEXTMETRICW metrics{};
     GetTextMetricsW(dc,&metrics);
     int lines = compact ? 2 : 3;
-    RECT title{textLeft,rect.top+px(12),textRight,
-        std::min<LONG>(rect.bottom-px(compact?26:31),rect.top+px(12)+metrics.tmHeight*lines)};
+    RECT title{textLeft,rect.top+px(compact?7:12),textRight,
+        std::min<LONG>(rect.bottom-px(compact?26:31),rect.top+px(compact?7:12)+metrics.tmHeight*lines)};
     putText(dc,label,title,DT_EDITCONTROL|DT_END_ELLIPSIS|DT_WORDBREAK,palette.ink);
     SelectObject(dc,font);
     std::wstring info;
@@ -315,7 +337,7 @@ void App::draw(const DRAWITEMSTRUCT& item) {
         info = (compact ? L"" : clockLabel(row.item.stamp.time,true) + L"  ") + time.substr(0,5);
     } else info = tr(S::LiveClipboard);
     if (row.width) info += L"  ·  " + std::to_wstring(row.width) + L" × " + std::to_wstring(row.height) + L" px";
-    RECT meta{textLeft,rect.bottom-px(29),rect.right-px(14),rect.bottom-px(8)};
+    RECT meta{textLeft,rect.bottom-px(29),rect.right-px(compact?39:14),rect.bottom-px(8)};
     if (saved.contains(id)) {
         auto withBadge = info + tr(S::SavedBadge);
         SIZE width{};
@@ -329,7 +351,7 @@ void App::draw(const DRAWITEMSTRUCT& item) {
     putText(dc,info,meta,DT_SINGLELINE|DT_END_ELLIPSIS|DT_VCENTER,palette.muted);
     for (int action : {1,2}) {
         if (action == 1 && row.item.current()) continue;
-        auto area = cardAction(rect,dpi,action);
+        auto area = cardAction(rect,dpi,action,compact);
         if (over && hoverAction == action) rounded(dc,area,px(9),palette.pressed,palette.pressed);
         const bool star = favorites.contains(id);
         const auto glyph = action == 2 ? Glyph::Menu : star ? Glyph::Favorite : Glyph::Star;

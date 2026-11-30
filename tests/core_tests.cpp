@@ -7,6 +7,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <thread>
 
 using namespace cs;
 namespace {
@@ -138,7 +139,7 @@ void coreTest(const fs::path& root) {
         expect(treePreview(s).find(L".png") != std::wstring::npos, "directory preview omits PNG");
     }
     auto second = saver.save(s, stamp, sample);
-    expect(second.path.stem().native().ends_with(L"_2"), "collision suffix");
+    expect(second.path.stem().native().ends_with(L"_001"), "collision suffix");
     s.collision = 1;
     expectError([&] { saver.save(s, stamp, sample); }, "collision policy did not abort");
     expectError([&] { saver.save(s, stamp, sample, second.path); }, "Save As overwrote an existing file");
@@ -159,18 +160,76 @@ void coreTest(const fs::path& root) {
            "persisted duplicate index did not return original target");
     expect(afterRestart.save(s, stamp, Payload{Kind::Text, L"index one", {}, false}).duplicate,
            "older saved hash missing");
+    s.layout = 3;
+    s.duplicate = 0;
+    s.collision = 0;
+    s.pattern = L"Мои скриншоты";
+    auto one = saver.save(s, stamp, sample);
+    auto two = saver.save(s, stamp, sample);
+    expect(one.path.filename() == L"Мои скриншоты_001.txt" &&
+           two.path.filename() == L"Мои скриншоты_002.txt", "plain Unicode numbering");
+    FileSaver numberedRestart(root / L"numbered.tsv");
+    expect(numberedRestart.save(s, stamp, sample).path.filename() == L"Мои скриншоты_003.txt",
+           "numbering restarted over existing files");
+    expect(treePreview(s,&stamp.time).find(L"Мои скриншоты_001.png") != std::wstring::npos,
+           "storage and preview use different numbering");
+    s.collision=1;
+    FileSaver stopOnCollision(root / L"stop.tsv");
+    expectError([&]{ stopOnCollision.save(s,stamp,sample); },"explicit collision rejection was ignored");
+    s.collision=0;
+    s.pattern=L"Снимок_{date}_{n}";
+    expect(exportPath(s,stamp.time,Kind::Image,999).filename()==L"Снимок_2026-11-29_999.png" &&
+           exportPath(s,stamp.time,Kind::Image,1000).filename()==L"Снимок_2026-11-29_1000.png",
+           "minimum serial width or token expansion");
+    s.pattern=L"Screenshot_{date}";
+    auto named=saver.save(s,stamp,sample);
+    auto collision=saver.save(s,stamp,sample);
+    auto collision2=saver.save(s,stamp,sample);
+    expect(named.path.filename()==L"Screenshot_2026-11-29.txt" &&
+           collision.path.filename()==L"Screenshot_2026-11-29_001.txt" &&
+           collision2.path.filename()==L"Screenshot_2026-11-29_002.txt", "automatic collision suffix");
+    s.pattern=L"Race_{n}";
+    fs::path race[2];
+    std::exception_ptr errors[2];
+    auto write=[&](int i) {
+        try {
+            FileSaver fileSaver(root / (L"parallel-"+std::to_wstring(i)+L".tsv"));
+            race[i]=fileSaver.save(s,stamp,Payload{Kind::Text,std::to_wstring(i),{},false}).path;
+        } catch (...) { errors[i]=std::current_exception(); }
+    };
+    std::jthread firstWriter(write,0), secondWriter(write,1);
+    firstWriter.join();
+    secondWriter.join();
+    for (auto error:errors) if (error) std::rethrow_exception(error);
+    expect(race[0]!=race[1] && bytes(race[0])=="0" && bytes(race[1])=="1" &&
+           fs::exists(s.folder/L"Race_001.txt") && fs::exists(s.folder/L"Race_002.txt"),
+           "parallel atomic publication lost data");
+    s.pattern=L"Dedup";
+    s.duplicate=1;
+    expect(!saver.save(s,stamp,sample).duplicate && saver.save(s,stamp,sample).duplicate &&
+           !fs::exists(s.folder/L"Dedup_002.txt"), "plain numbering bypassed content deduplication");
+    for (auto invalid:{L"",L"bad*",L"bad.",L"bad ",L"NUL.dat",L"{date",L"bad}"}) {
+        s.pattern=invalid;
+        expectError([&] { exportPath(s,stamp.time,Kind::Text,1); }, "invalid file name accepted");
+    }
+    s.pattern.assign(161,L'a');
+    expectError([&] { exportPath(s,stamp.time,Kind::Text,1); }, "long template accepted");
     s.pattern = L"../bad";
     expectError([&] { exportPath(s, stamp.time, Kind::Text, 1); }, "traversal was accepted");
     s.pattern = L"CON";
     expectError([&] { exportPath(s, stamp.time, Kind::Text, 1); }, "reserved device name accepted");
     s.pattern = L"{unknown}";
     expectError([&] { exportPath(s, stamp.time, Kind::Text, 1); }, "unknown template token accepted");
-    s.pattern = L"safe_{n}";
+    s.pattern = L"Рабочие материалы";
+    s.keys[QuickKey]={};
     s.save(config);
     auto loaded = Settings::load(config);
     expect(loaded.folder == s.folder && loaded.pattern == s.pattern && loaded.layout == s.layout &&
-           loaded.collision == s.collision && loaded.duplicate == s.duplicate && loaded.keys[OpenKey] == s.keys[OpenKey],
+           loaded.collision == s.collision && loaded.duplicate == s.duplicate && loaded.keys[OpenKey] == s.keys[OpenKey] && loaded.keys[QuickKey] == Key{},
            "settings did not round-trip");
+    s.pattern=L"'Notes'";
+    s.save(config);
+    expect(Settings::load(config).pattern==s.pattern,"literal apostrophes were lost in the INI");
     for (auto legacyVersion : {L"1.0",L"1.1"}) {
         const auto legacy=root / (std::wstring(legacyVersion)+L".ini");
         std::wstring old=L"[ClipboardSaver]\r\nfolder="+s.folder.native()+L"\r\nmemory=128\r\ntext=1\r\n";

@@ -17,11 +17,11 @@ std::wstring metadata(std::wstring_view tag, std::wstring_view name, std::wstrin
         L"\",\"size\":3,\"digest\":\"sha256:" + std::wstring(hash) + L"\"}]}";
 }
 }
-int main(int argc,char** argv) {
+int wmain(int argc,wchar_t** argv) {
     try {
         winrt::init_apartment();
         using namespace cs;
-        if (argc==2 && std::string_view(argv[1])=="--live") {
+        if (argc==2 && std::wstring_view(argv[1])==L"--live") {
             const auto result=fetchUpdate(false,{});
             if (result.status==UpdateStatus::NoRelease) std::cout << "Official GitHub channel: no stable release.\n";
             else if (result.status==UpdateStatus::Current) std::cout << "Official GitHub channel: installed version is current.\n";
@@ -29,6 +29,22 @@ int main(int argc,char** argv) {
                 std::cout << "Official GitHub channel status " << static_cast<int>(result.status) << '\n';
                 return 1;
             }
+            winrt::uninit_apartment();
+            return 0;
+        }
+        if (argc==3 && std::wstring_view(argv[1])==L"--download-from-121") {
+            auto result=fetchUpdate(false,{},L"1.2.1");
+            expect(result.status==UpdateStatus::Available && result.release.asset && result.release.tag==L"v1.2.2",
+                   "1.2.2 was not offered by the official update channel");
+            std::wcout << L"Available " << result.release.tag << L", " << result.release.asset->bytes << L" bytes\n";
+            result=fetchAsset(std::move(result),{},L"1.2.1",fs::path(argv[2]));
+            expect(result.status==UpdateStatus::Downloaded && fs::is_regular_file(result.file),
+                   "official installer download, manifest digest, or package policy failed");
+            std::wcout << L"SHA-256 verified with production updater: " << result.release.asset->digest << L"\n";
+            const auto current=fetchUpdate(false,{});
+            expect(current.status==UpdateStatus::Current && current.release.tag==result.release.tag,
+                   "1.2.2 was not reported as current");
+            std::wcout << L"1.2.2 is current.\n";
             winrt::uninit_apartment();
             return 0;
         }

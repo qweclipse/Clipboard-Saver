@@ -12,10 +12,13 @@ constexpr std::wstring_view txt = L".txt";
 constexpr size_t indexLimit = 2048;
 
 void validateName(std::wstring_view name) {
-    if (name.empty() || name.size() > 180 || name.back() == L'.' || name.back() == L' ' ||
-        name.front() == L' ' || name.find_first_of(L"<>:\"/\\|?*{}") != name.npos)
-        throw Error(tr(S::BadFilenamePattern));
-    for (wchar_t ch : name) if (ch < 32) throw Error(tr(S::BadFilenameCharacter));
+    if (name.empty()) throw Error(tr(S::FilenameEmpty));
+    if (name.size()>180) throw Error(tr(S::FilenameLong));
+    if (name.front()==L' ' || name.back()==L' ' || name.back()==L'.')
+        throw Error(tr(S::FilenameEdges));
+    if (name.find_first_of(L"<>:\"/\\|?*{}")!=name.npos)
+        throw Error(tr(S::BadFilenameCharacter));
+    for (wchar_t ch : name) if (ch<32) throw Error(tr(S::BadFilenameCharacter));
     std::wstring base(name.substr(0, name.find(L'.')));
     while (!base.empty() && base.back() == L' ') base.pop_back();
     for (auto& ch : base) ch = static_cast<wchar_t>(towupper(ch));
@@ -108,43 +111,75 @@ struct TempFile {
 };
 }
 
-fs::path exportPath(const Settings& settings, SYSTEMTIME time, Kind kind, unsigned serial) {
-    std::wstring date = clockLabel(time, true), clock = clockLabel(time, false);
-    std::wstring type = kind == Kind::Image ? L"Images" : L"Text";
-    auto folder = settings.folder.lexically_normal();
-    if (settings.layout == 1 || settings.layout == 2) folder /= type;
-    if (settings.layout == 0 || settings.layout == 2) folder /= date;
-    std::wstring name;
-    std::wstring_view pattern = settings.pattern;
-    while (!pattern.empty()) {
-        auto position = pattern.find(L'{');
-        name.append(pattern.substr(0, position));
-        if (position == pattern.npos) break;
-        pattern.remove_prefix(position + 1);
-        auto end = pattern.find(L'}');
-        if (end == pattern.npos) throw Error(tr(S::UnclosedFilenameToken));
-        auto token = pattern.substr(0, end);
-        if (token == L"default") name += settings.layout == 0 || settings.layout == 2 ? clock : date + L"_" + clock;
-        else if (token == L"date") name += date;
-        else if (token == L"time") name += clock;
-        else if (token == L"ms") {
-            wchar_t ms[4]{};
-            swprintf_s(ms, L"%03u", time.wMilliseconds);
-            name += ms;
-        } else if (token == L"type") name += type;
-        else if (token == L"n") name += std::to_wstring(serial);
-        else throw Error(tr(S::UnknownFilenameToken));
-        pattern.remove_prefix(end + 1);
-    }
-    validateName(name);
-    name += kind == Kind::Image ? png : txt;
-    return folder / name;
+namespace {
+std::wstring serialText(unsigned serial) {
+    auto value=std::to_wstring(serial);
+    if (value.size()<3) value.insert(0,3-value.size(),L'0');
+    return value;
 }
-std::wstring treePreview(const Settings& settings) {
+struct NamePlan {
+    fs::path folder;
+    std::wstring stem;
+    std::wstring_view extension;
+    bool numbered=false;
+
+    fs::path at(unsigned serial,unsigned collision=0) const {
+        auto name=stem;
+        if (numbered) {
+            auto digits=serialText(serial);
+            for (size_t i=0;(i=name.find(L'\1',i))!=name.npos;i+=digits.size()) name.replace(i,1,digits);
+        } else if (collision) name+=L"_"+serialText(collision);
+        validateName(name);
+        return folder/(name+std::wstring(extension));
+    }
+};
+NamePlan namePlan(const Settings& settings,SYSTEMTIME time,Kind kind) {
+    std::wstring date=clockLabel(time,true), clock=clockLabel(time,false);
+    std::wstring type=kind==Kind::Image?L"Images":L"Text";
+    NamePlan result{settings.folder.lexically_normal(),{},kind==Kind::Image?png:txt};
+    if (settings.layout==1 || settings.layout==2) result.folder/=type;
+    if (settings.layout==0 || settings.layout==2) result.folder/=date;
+    std::wstring_view pattern=settings.pattern;
+    if (pattern.size()>160) throw Error(tr(S::FilenameLong));
+    bool hasToken=false;
+    while (!pattern.empty()) {
+        auto position=pattern.find_first_of(L"{}");
+        auto literal=pattern.substr(0,position);
+        if (literal.find(L'\1')!=literal.npos) throw Error(tr(S::BadFilenameCharacter));
+        result.stem.append(literal);
+        if (position==pattern.npos) break;
+        if (pattern[position]==L'}') throw Error(tr(S::UnknownFilenameToken));
+        hasToken=true;
+        pattern.remove_prefix(position+1);
+        auto end=pattern.find(L'}');
+        if (end==pattern.npos) throw Error(tr(S::UnclosedFilenameToken));
+        auto token=pattern.substr(0,end);
+        if (token==L"default") result.stem+=settings.layout==0 || settings.layout==2?clock:date+L"_"+clock;
+        else if (token==L"date") result.stem+=date;
+        else if (token==L"time") result.stem+=clock;
+        else if (token==L"ms") result.stem+=serialText(time.wMilliseconds);
+        else if (token==L"type") result.stem+=type;
+        else if (token==L"n") { result.stem+=L'\1'; result.numbered=true; }
+        else throw Error(tr(S::UnknownFilenameToken));
+        pattern.remove_prefix(end+1);
+    }
+    if (!hasToken) {
+        validateName(result.stem);
+        result.stem+=L"_\1";
+        result.numbered=true;
+    }
+    return result;
+}
+}
+fs::path exportPath(const Settings& settings,SYSTEMTIME time,Kind kind,unsigned serial) {
+    return namePlan(settings,time,kind).at(serial);
+}
+std::wstring treePreview(const Settings& settings,const SYSTEMTIME* sampleTime) {
     SYSTEMTIME time{};
-    GetLocalTime(&time);
+    if (sampleTime) time=*sampleTime;
+    else GetLocalTime(&time);
     auto image = exportPath(settings, time, Kind::Image, 1).lexically_relative(settings.folder.lexically_normal());
-    auto text = exportPath(settings, time, Kind::Text, 2).lexically_relative(settings.folder.lexically_normal());
+    auto text = exportPath(settings, time, Kind::Text, 1).lexically_relative(settings.folder.lexically_normal());
     std::wstring result = settings.folder.native();
     if (image.parent_path() == text.parent_path()) {
         if (image.has_parent_path()) result += L"\r\n└─ " + image.parent_path().native() + L"\r\n   ";
@@ -195,7 +230,8 @@ SaveResult FileSaver::save(const Settings& settings, const Stamp& stamp, const P
     verifyActive();
     auto time = stamp.time;
     if (!settings.copyTime || !time.wYear) GetLocalTime(&time);
-    auto requested = explicitFile.empty() ? exportPath(settings, time, payload.kind, ++serial) : explicitFile.lexically_normal();
+    const auto plan=explicitFile.empty()?std::optional(namePlan(settings,time,payload.kind)):std::nullopt;
+    auto requested=plan?plan->at(1):explicitFile.lexically_normal();
     auto extension = payload.kind == Kind::Image ? png : txt;
     if (_wcsicmp(requested.extension().c_str(), extension.data()) != 0) requested += extension;
     validateName(requested.stem().native());
@@ -240,11 +276,19 @@ SaveResult FileSaver::save(const Settings& settings, const Stamp& stamp, const P
         }
         if (!FlushFileBuffers(file.value)) fail(tr(S::FlushFile));
     }
-    for (unsigned n = 1; n <= 10000; ++n) {
+    const unsigned initial=plan && plan->numbered?1:0;
+    unsigned number=initial;
+    if (plan && (plan->numbered || settings.collision==0)) {
+        if (auto it=nextNumbers.find(requested);it!=nextNumbers.end()) number=it->second;
+    }
+    for (;;) {
         verifyActive();
-        fs::path target = n == 1 ? requested : requested.parent_path() /
-            (requested.stem().native() + L"_" + std::to_wstring(n) + requested.extension().native());
+        auto target=plan?plan->at(plan->numbered?number:1,plan->numbered?0:number):requested;
         if (MoveFileExW(temp.path.c_str(), target.c_str(), MOVEFILE_WRITE_THROUGH)) {
+            if (plan && (plan->numbered || (settings.collision==0 && number))) {
+                if (nextNumbers.size()>=256 && !nextNumbers.contains(requested)) nextNumbers.erase(nextNumbers.begin());
+                nextNumbers[requested]=number==UINT_MAX?number:number+1;
+            }
             temp.path.clear();
             last = {hash, target};
             if (settings.duplicate == 2) remember(last);
@@ -254,9 +298,12 @@ SaveResult FileSaver::save(const Settings& settings, const Stamp& stamp, const P
             return {std::move(target), false};
         }
         DWORD error = GetLastError();
-        if (error != ERROR_ALREADY_EXISTS && error != ERROR_FILE_EXISTS) fail(tr(S::SaveFileOperation), error);
-        if (!explicitFile.empty() || settings.collision == 1) throw Error(tr(S::FileExists));
+        if (error!=ERROR_ALREADY_EXISTS && error!=ERROR_FILE_EXISTS &&
+            !(error==ERROR_ACCESS_DENIED && GetFileAttributesW(target.c_str())!=INVALID_FILE_ATTRIBUTES))
+            fail(tr(S::SaveFileOperation),error);
+        if (!plan || settings.collision==1) throw Error(tr(S::FileExists));
+        if (number==UINT_MAX) throw Error(tr(S::NoAvailableFilename));
+        ++number;
     }
-    throw Error(tr(S::NoAvailableFilename));
 }
 }
