@@ -27,6 +27,7 @@ inline constexpr UINT resourceIcon = 100;
 
 inline constexpr UINT styledScroll=WM_APP+31;
 inline constexpr UINT historyOpen=WM_APP+32;
+inline constexpr UINT setupAction=WM_APP+33;
 bool settingsInput(HWND settings,const MSG& msg);
 
 enum Control {
@@ -103,8 +104,7 @@ class App {
     bool memoryWarning{}, portableFallback{};
     int category = All;
     std::atomic_uint viewVersion{};
-    DWORD observed{};
-    std::atomic_uint generation{0};
+    ClipboardMoment observed{};
     HHOOK hook{};
     bool hotkeys[KeyCount]{};
 #ifdef CS_UI_FIXTURE
@@ -116,6 +116,7 @@ class App {
     bool historyEvents{}, enabledEvents{};
     winrt::Windows::Foundation::IAsyncOperation<dt::ClipboardHistoryItemsResult> history{nullptr};
     std::unique_ptr<Worker> worker;
+    std::unique_ptr<AutoCapture> autoCapture;
     fs::path config;
     std::vector<Row> rows;
     std::vector<size_t> visible;
@@ -190,8 +191,8 @@ class App {
     void requestPreviews();
     bool trimCache(size_t bytesNeeded = 0);
     void processResults();
-    void clipboardEvent(DWORD sequence);
-    void saveCurrent(bool automatic, DWORD sequence, const fs::path& path = {},
+    void clipboardEvent(ClipboardMoment event);
+    void saveCurrent(DWORD sequence, const fs::path& path = {},
                      std::optional<Kind> kind = std::nullopt);
     void saveRow(Row& row, Kind kind, bool choosePath);
     void copyRow(Row& row,bool paste=false);
@@ -205,18 +206,25 @@ class App {
     void changeMode(bool automatic);
     void togglePause();
     void openSettings();
+    void openSetup();
     void stopUpdates();
     void onUpdateReady();
 public:
     Settings settings;
     bool applied(const Settings& value, std::wstring& error);
+    void skipSetup();
     void recordShortcut(bool active);
     bool background() const { return !IsWindowVisible(window); }
     bool isPaused() const { return paused; }
     std::wstring diagnosticInfo() const;
     bool copyDiagnostics(HWND owner);
     void checkUpdates();
-    void downloadUpdate();
+    void downloadUpdate(bool fresh=false);
+    void openUpdatePackage();
+    void openUpdateFolder();
+    bool packageAvailable() const;
+    bool packagePortable() const;
+    bool updateDownloading() const;
     void cancelUpdates();
     void openRelease();
     std::wstring updateText() const;
@@ -227,7 +235,7 @@ public:
     int run(bool startup);
 };
 
-HWND createSettings(HWND owner, App& app);
+HWND createSettings(HWND owner,App& app,bool wizard=false);
 #ifdef CS_UI_FIXTURE
 std::vector<Row> fixtureRows();
 bool fixtureDwm();

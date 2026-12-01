@@ -41,7 +41,7 @@ void fail(const wchar_t* operation, DWORD code) {
     std::wstring detail = buffer ? buffer : tr(S::ErrorCodePrefix) + std::to_wstring(code);
     LocalFree(buffer);
     while (!detail.empty() && iswspace(detail.back())) detail.pop_back();
-    throw Error(std::wstring(operation) + L" — " + detail);
+    throw Error(std::wstring(operation) + L" — " + detail,code);
 }
 void check(HRESULT value, const wchar_t* operation) {
     if (FAILED(value)) fail(operation, static_cast<DWORD>(value));
@@ -154,6 +154,7 @@ void revealFile(const fs::path& path) {
     check(SHOpenFolderAndSelectItems(item, 0, nullptr, 0), tr(S::RevealFileOperation));
 }
 bool validShortcut(Key key) {
+    if (key.mods==(MOD_WIN|MOD_SHIFT) && key.vk=='V') return true;
     if (!key.mods || (key.mods&~(MOD_CONTROL|MOD_ALT|MOD_SHIFT)) || !key.vk || key.vk>254 ||
         key.vk==VK_F12 || key.vk==VK_ESCAPE || key.vk==VK_LWIN || key.vk==VK_RWIN) return false;
     if ((key.mods&MOD_ALT) && (key.vk==VK_TAB || key.vk==VK_F4)) return false;
@@ -221,6 +222,15 @@ Settings Settings::load(const fs::path& path) {
     };
     auto folder = fs::path(read(L"folder", s.folder.c_str()));
     s.schema = number(L"schema", 0, UINT_MAX);
+    // Older installers can seed a language-only file for a genuinely fresh profile.
+    bool legacy=s.schema>0;
+    if (!legacy) {
+        constexpr const wchar_t* preferences[]{L"folder",L"pattern",L"theme",L"memory",L"automatic",
+            L"notice",L"images",L"text",L"autorun",L"startTray",L"logging",L"key0Vk",L"clickCopy"};
+        legacy=std::ranges::any_of(preferences,[&](auto key){return !read(key,L"").empty();});
+    }
+    s.setupComplete=number(L"setupComplete",legacy?1:0,1)==1;
+    if (legacy && s.schema<4) { s.theme=1; s.notice=true; }
     if (absoluteLocal(folder)) s.folder = std::move(folder);
     s.logFolder = read(L"logFolder", L"");
     if (!absoluteLocal(s.logFolder)) s.logFolder.clear();
@@ -230,7 +240,7 @@ Settings Settings::load(const fs::path& path) {
 #define CS_READ_NUMBER(field,max) s.field = static_cast<decltype(s.field)>(number(CS_WIDEN(#field), s.field, max));
     CS_BOOL_FIELDS(CS_READ_BOOL)
     CS_NUMBER_FIELDS(CS_READ_NUMBER)
-    if (s.schema < currentSchema && !s.clickCopy) s.mainChoice=s.compactChoice=ChooseOnly;
+    if (s.schema<2 && !s.clickCopy) s.mainChoice=s.compactChoice=ChooseOnly;
     s.mainChoice=static_cast<int>(number(L"mainChoice",s.mainChoice,PasteItem));
     s.compactChoice=static_cast<int>(number(L"compactChoice",s.compactChoice,PasteItem));
     auto coordinate=[&](const wchar_t* key) {
@@ -265,7 +275,8 @@ void Settings::save(const fs::path& path) const {
     if (schema > currentSchema) throw Error(tr(S::NewerConfig));
     auto persistedPattern=pattern;
     if (pattern.starts_with(L"'") && pattern.ends_with(L"'")) persistedPattern=L"\""+pattern+L"\"";
-    std::wstring ini = L"[ClipboardSaver]\r\nschema=" + std::to_wstring(currentSchema) + L"\r\nfolder=" +
+    std::wstring ini = L"[ClipboardSaver]\r\nschema=" + std::to_wstring(currentSchema) +
+        L"\r\nsetupComplete="+std::to_wstring(setupComplete)+L"\r\nfolder=" +
         folder.native() + L"\r\npattern=" + persistedPattern + L"\r\nlogFolder=" + logFolder.native() + L"\r\n";
 #define CS_WRITE_BOOL(field) ini += CS_WIDEN(#field) L"=" + std::to_wstring(field) + L"\r\n";
 #define CS_WRITE_NUMBER(field,max) CS_WRITE_BOOL(field)

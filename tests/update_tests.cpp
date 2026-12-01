@@ -1,5 +1,6 @@
 #include "updates.h"
 #include <winrt/base.h>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 
@@ -21,6 +22,33 @@ int wmain(int argc,wchar_t** argv) {
     try {
         winrt::init_apartment();
         using namespace cs;
+        if (argc==4 && std::wstring_view(argv[1])==L"--reuse-live-123") {
+            constexpr auto older=L"1.2.2";
+            const fs::path dir=argv[2];
+            expect(dir.is_absolute() && !fs::exists(dir),"pass a new absolute scratch directory");
+            const bool portable=std::wstring_view(argv[3])==L"portable";
+            auto offer=fetchUpdate(portable,{},older);
+            expect(offer.status==UpdateStatus::Available && offer.release.tag==L"v1.2.3","the GitHub baseline is unavailable");
+            auto downloaded=fetchAsset(offer,{},older,dir);
+            expect(downloaded.status==UpdateStatus::Downloaded,"baseline download failed");
+            auto reused=fetchAsset(offer,{},older,dir);
+            expect(reused.status==UpdateStatus::ReusePackage && reused.file==downloaded.file,"verified package was not reused");
+            auto opened=verifyDownloaded(reused,{},dir,older);
+            expect(opened.status==UpdateStatus::OpenPackage && opened.verifiedFile,"explicit open preflight failed");
+            opened.verifiedFile.reset();
+            {
+                std::fstream file(downloaded.file,std::ios::in|std::ios::out|std::ios::binary);
+                expect(static_cast<bool>(file.put('x')),"could not corrupt the scratch package");
+            }
+            expect(verifyDownloaded(reused,{},dir,older).status==UpdateStatus::Checksum,"changed package accepted at open");
+            expect(fetchAsset(offer,{},older,dir).status==UpdateStatus::RedownloadPackage,"corrupt package did not prompt for replacement");
+            auto another=fetchAsset(offer,{},older,dir,true);
+            expect(another.status==UpdateStatus::Downloaded && another.file!=downloaded.file &&
+                std::ifstream(downloaded.file,std::ios::binary).get()=='x',"fresh download changed the earlier package");
+            expect(verifyDownloaded(another,{},dir,older).status==UpdateStatus::OpenPackage,"fresh package failed open preflight");
+            std::wcout << L"v1.2.3 " << argv[3] << L": download, reuse, corruption rejection, separate copy and explicit open preflight passed.\n";
+            return 0;
+        }
         if (argc==2 && std::wstring_view(argv[1])==L"--live") {
             const auto result=fetchUpdate(false,{});
             if (result.status==UpdateStatus::NoRelease) std::cout << "Official GitHub channel: no stable release.\n";

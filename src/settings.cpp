@@ -17,7 +17,8 @@ enum Id {
     SectionGeneral = 500, SectionModes, SectionKeys, SectionSaving, SectionMemory, SectionDiagnostics, SectionAbout, SectionPreview, SectionUpdates,
     PreviewMaster=600, HoverImages, HoverText, PreviewDelay, PreviewClose, PreviewSize, PreviewFade,
     SmoothScroll, ScrollSpeed, ScrollDuration, UpdateInfo, UpdateCheck, UpdateDownload, UpdatePage, UpdateCancel, MainChoice, CompactChoice, RememberSize, LockSize, CompactAnchor, ResetGeometry,
-    SettingsBar=670, KeyReset=680, KeyOff=690, KeyStatus=700, NameDate=710, NameTime, NameMillis, NameType, NameNumber, NameDefault, NameSample, NameSuggestions
+    SettingsBar=670, KeyReset=680, KeyOff=690, KeyStatus=700, NameDate=710, NameTime, NameMillis, NameType, NameNumber, NameDefault, NameSample, NameSuggestions,
+    WizardAgain=740, WizardPreset, WizardKey, WizardShortcut, WizardSkip, UpdateInstall, UpdateFolder
 };
 struct Field {
     HWND window;
@@ -60,6 +61,7 @@ class Options {
     std::vector<Group> groups;
     Settings draft;
     bool loading = false;
+    const bool wizard;
 #ifdef CS_UI_FIXTURE
     struct Timing {
         unsigned calls{};
@@ -98,6 +100,10 @@ class Options {
 #endif
 
     void build();
+    void buildWizard();
+    void syncWizard();
+    void setWizardPreset(int preset);
+    void finishWizard(bool skip);
     void layout();
     void fill();
     void updateTree();
@@ -133,7 +139,7 @@ class Options {
     void hint(int page, int id, int x, int y);
     void apply(bool close);
 public:
-    Options(HWND parent, App& app) : app(app), owner(parent), draft(app.settings) {}
+    Options(HWND parent, App& app,bool wizard) : app(app), owner(parent), draft(app.settings),wizard(wizard) {}
     ~Options() {
         if (font) DeleteObject(font);
         if (heading) DeleteObject(heading);
@@ -141,7 +147,7 @@ public:
         if (backdrop) DeleteObject(backdrop);
         if (recordBrush) DeleteObject(recordBrush);
     }
-    static HWND create(HWND owner, App& app);
+    static HWND create(HWND owner,App& app,bool wizard);
     static bool handleInput(HWND hwnd,const MSG& msg);
 };
 
@@ -305,7 +311,7 @@ void Options::build() {
     add(5,DiagRefresh,WC_BUTTONW,tr(S::RefreshDiagnostics),WS_TABSTOP | BS_OWNERDRAW,31,472,236,30);
     add(5,DiagCopy,WC_BUTTONW,tr(S::CopyDiagnostics),WS_TABSTOP | BS_OWNERDRAW,278,472,265,30);
 
-    group(6,S::About,16,60,720,255);
+    group(6,S::About,16,60,720,298);
     auto versionLabel = std::wstring(tr(S::AppTitle)) + L" " + version + L" · x64";
     label(6,versionLabel.c_str(),31,102,675);
     label(6,tr(S::AboutDescription),31,136,670,66);
@@ -314,6 +320,7 @@ void Options::build() {
         31,218,688,29);
     add(6,AppFolder,WC_BUTTONW,tr(S::OpenAppFolder),WS_TABSTOP | BS_OWNERDRAW,31,261,280,33);
     add(6,Reset,WC_BUTTONW,tr(S::ResetDefaults),WS_TABSTOP | BS_OWNERDRAW,322,261,397,33);
+    add(6,WizardAgain,WC_BUTTONW,tr(S::SetupAgain),WS_TABSTOP|BS_OWNERDRAW,31,309,688,31);
 
 
     group(7,S::PreviewSettings,16,60,352,369);
@@ -353,13 +360,15 @@ void Options::build() {
     add(7,ResetGeometry,WC_BUTTONW,tr(S::ResetCompactGeometry),WS_TABSTOP|BS_OWNERDRAW,397,503,323,32);
     label(7,tr(S::GeometryHelp),397,550,323,54);
 
-    group(8,S::Updates,16,60,720,367);
+    group(8,S::Updates,16,60,720,415);
     add(8,UpdateInfo,WC_EDITW,L"",WS_BORDER|WS_TABSTOP|WS_VSCROLL|ES_MULTILINE|ES_AUTOVSCROLL|ES_READONLY,
         31,104,688,260);
     add(8,UpdateCheck,WC_BUTTONW,tr(S::CheckUpdates),WS_TABSTOP|BS_OWNERDRAW,31,379,190,31);
     add(8,UpdateDownload,WC_BUTTONW,tr(S::DownloadUpdate),WS_TABSTOP|BS_OWNERDRAW,228,379,170,31);
     add(8,UpdatePage,WC_BUTTONW,tr(S::OpenRelease),WS_TABSTOP|BS_OWNERDRAW,405,379,190,31);
     add(8,UpdateCancel,WC_BUTTONW,tr(S::Cancel),WS_TABSTOP|BS_OWNERDRAW,602,379,117,31);
+    add(8,UpdateInstall,WC_BUTTONW,tr(S::UpdateInstall),WS_TABSTOP|BS_OWNERDRAW,31,426,222,31);
+    add(8,UpdateFolder,WC_BUTTONW,tr(S::UpdateFolder),WS_TABSTOP|BS_OWNERDRAW,263,426,222,31);
 
     control(window,WC_BUTTONW,tr(S::Save),WS_TABSTOP | BS_OWNERDRAW,Confirm);
     control(window,WC_BUTTONW,tr(S::Apply),WS_TABSTOP | BS_OWNERDRAW,Apply);
@@ -367,6 +376,109 @@ void Options::build() {
     fill();
 }
 
+void Options::buildWizard() {
+    track=control(window,WC_SCROLLBARW,L"",SBS_VERT|WS_TABSTOP,SettingsBar);
+    styleScrollbar(track,colors);
+    group(0,S::SetupPreset,16,60,433,87);
+    combo(0,WizardPreset,31,103,403,{tr(S::SetupRegular),tr(S::SetupScreens),tr(S::SetupCustom)});
+
+    group(0,S::SetupKeys,16,160,433,132);
+    combo(0,WizardKey,31,199,403,{L"Ctrl+Shift+V",L"Win+V",L"Win+Shift+V",tr(S::SetupOwnKey)});
+    auto captureField=add(0,KeyOpen,WC_EDITW,L"",WS_BORDER|WS_TABSTOP|ES_READONLY|ES_CENTER,31,235,235,29);
+    SetWindowSubclass(captureField,capture,1,reinterpret_cast<DWORD_PTR>(this));
+    add(0,KeyStatus,WC_STATICW,L"",SS_LEFT,31,267,403,21);
+
+    group(0,S::Saving,16,305,433,223);
+    combo(0,Mode,31,343,403,{tr(S::ManualSave),tr(S::AutomaticSave)});
+    checkbox(0,AutoImages,tr(S::PngImage),31,380,184);
+    checkbox(0,AutoText,tr(S::Utf8Text),222,380,208);
+    label(0,tr(S::TextWarning),31,413,403,54);
+    label(0,tr(S::BaseFolder),31,469,403);
+    add(0,Folder,WC_EDITW,draft.folder.c_str(),WS_BORDER|WS_TABSTOP|ES_AUTOHSCROLL,31,489,310,27);
+    add(0,Browse,WC_BUTTONW,tr(S::Browse),WS_TABSTOP|BS_OWNERDRAW,349,488,85,29);
+
+    group(0,S::General,16,541,433,127);
+    checkbox(0,Autorun,tr(S::Autorun),31,578,403);
+    checkbox(0,Notice,tr(S::Notifications),31,608,236);
+    combo(0,Theme,31,637,403,{tr(S::SystemTheme),tr(S::LightTheme),tr(S::DarkTheme)});
+
+    group(0,S::SetupGuide,465,60,271,417);
+    add(0,-2,WC_STATICW,tr(S::SetupKeys),SS_LEFT,514,116,204,24);
+    add(0,WizardShortcut,WC_STATICW,L"",SS_LEFT,514,146,204,47);
+    add(0,-2,WC_STATICW,tr(S::CopyPaste),SS_LEFT,514,204,204,24);
+    label(0,tr(S::SetupPaste),514,234,204,53);
+    add(0,-2,WC_STATICW,tr(S::Save),SS_LEFT,514,292,204,24);
+    label(0,tr(S::SetupSave),514,322,204,53);
+    add(0,-2,WC_STATICW,tr(S::SetupPreviewTitle),SS_LEFT,514,380,204,24);
+    label(0,tr(S::SetupPreview),514,410,204,57);
+    control(window,WC_BUTTONW,tr(S::SetupStart),WS_TABSTOP|BS_OWNERDRAW,Confirm);
+    control(window,WC_BUTTONW,tr(S::SetupSkip),WS_TABSTOP|BS_OWNERDRAW,WizardSkip);
+    SendDlgItemMessageW(window,WizardPreset,CB_SETCURSEL,
+        !draft.automatic && draft.previews && draft.smoothScroll && draft.compactChoice==PasteItem?0:
+        draft.automatic && draft.images && !draft.text && draft.previews?1:2,0);
+    const auto key=draft.keys[OpenKey];
+    SendDlgItemMessageW(window,WizardKey,CB_SETCURSEL,draft.replaceWinV?1:
+        key==Key{MOD_CONTROL|MOD_SHIFT,'V'}?0:key==Key{MOD_WIN|MOD_SHIFT,'V'}?2:3,0);
+    SendDlgItemMessageW(window,Mode,CB_SETCURSEL,draft.automatic,0);
+    SendDlgItemMessageW(window,Theme,CB_SETCURSEL,draft.theme,0);
+    for (const auto [id,value]:{std::pair{Autorun,draft.autorun},std::pair{Notice,draft.notice},
+         std::pair{AutoImages,draft.images},std::pair{AutoText,draft.text}})
+        SendDlgItemMessageW(window,id,BM_SETCHECK,value?BST_CHECKED:BST_UNCHECKED,0);
+    syncWizard();
+}
+void Options::syncWizard() {
+    const int selected=static_cast<int>(SendDlgItemMessageW(window,WizardKey,CB_GETCURSEL,0,0));
+    const auto text=selected==0?L"Ctrl+Shift+V":selected==1?L"Win+V":
+        selected==2?L"Win+Shift+V":keyLabel(draft.keys[OpenKey]);
+    SetDlgItemTextW(window,WizardShortcut,text.c_str());
+    if (!recordField) SetDlgItemTextW(window,KeyOpen,text.c_str());
+    EnableWindow(GetDlgItem(window,KeyOpen),selected==3);
+    const bool autoEnabled=SendDlgItemMessageW(window,Mode,CB_GETCURSEL,0,0)==1;
+    for (int id:{AutoImages,AutoText}) {
+        auto child=GetDlgItem(window,id);
+        EnableWindow(child,autoEnabled);
+        InvalidateRect(child,nullptr,FALSE);
+    }
+}
+void Options::setWizardPreset(int preset) {
+    if (preset!=0 && preset!=1) return;
+    SendDlgItemMessageW(window,Mode,CB_SETCURSEL,preset,0);
+    SendDlgItemMessageW(window,AutoImages,BM_SETCHECK,BST_CHECKED,0);
+    SendDlgItemMessageW(window,AutoText,BM_SETCHECK,BST_UNCHECKED,0);
+    draft.previews=true;
+    if (preset==0) {
+        draft.compactChoice=PasteItem;
+        draft.smoothScroll=true;
+    }
+    syncWizard();
+}
+void Options::finishWizard(bool skip) {
+    endRecord();
+    if (skip) app.skipSetup();
+    else {
+        auto value=draft;
+        const auto checked=[&](int id){return SendDlgItemMessageW(window,id,BM_GETCHECK,0,0)==BST_CHECKED;};
+        const auto selected=[&](int id){return SendDlgItemMessageW(window,id,CB_GETCURSEL,0,0);};
+        value.automatic=selected(Mode)==1;
+        value.images=checked(AutoImages);
+        value.text=checked(AutoText);
+        if (value.automatic && !value.images && !value.text) throw Error(tr(S::AutoNoFormats));
+        const auto shortcut=selected(WizardKey);
+        value.replaceWinV=shortcut==1;
+        if (shortcut==0 || shortcut==1) value.keys[OpenKey]=Settings::defaults().keys[OpenKey];
+        else if (shortcut==2) value.keys[OpenKey]={MOD_WIN|MOD_SHIFT,'V'};
+        value.folder=controlText(GetDlgItem(window,Folder));
+        value.autorun=checked(Autorun);
+        value.notice=checked(Notice);
+        value.theme=static_cast<int>(selected(Theme));
+        value.setupComplete=true;
+        std::wstring error;
+        if (!app.applied(value,error)) throw Error(std::move(error));
+    }
+    const auto target=owner;
+    DestroyWindow(window);
+    PostMessageW(target,openExisting,0,0);
+}
 
 void Options::layout() {
 #ifdef CS_UI_FIXTURE
@@ -377,7 +489,7 @@ void Options::layout() {
     const int rawWidth=MulDiv(rect.right,96,dpi),height=MulDiv(rect.bottom,96,dpi);
     if (rawWidth<40 || height<80) return;
     const int width=rawWidth-15;
-    if (fontDpi!=dpi || !tabWidths[0]) {
+    if (fontDpi!=dpi || (!wizard && !tabWidths[0])) {
         if (fontDpi!=dpi) {
             if (font) DeleteObject(font);
             if (heading) DeleteObject(heading);
@@ -394,7 +506,7 @@ void Options::layout() {
                 SendMessageW(field.window,CB_SETITEMHEIGHT,0,MulDiv(26,dpi,96));
             }
         }
-        for (int id=SectionGeneral;id<=SectionUpdates;++id)
+        if (!wizard) for (int id=SectionGeneral;id<=SectionUpdates;++id)
             tabWidths[id-SectionGeneral]=MulDiv(measureText(font,controlText(GetDlgItem(window,id))),96,dpi)+15;
         updateTips();
     }
@@ -402,13 +514,13 @@ void Options::layout() {
     ChildLayout batch(window);
     auto place=[&](int id,int x,int y,int w,int h){batch.place(GetDlgItem(window,id),x,y,w,h,dpi);};
     int x=16,y=12;
-    for (int id=SectionGeneral;id<=SectionUpdates;++id) {
+    if (!wizard) for (int id=SectionGeneral;id<=SectionUpdates;++id) {
         int w=tabWidths[id-SectionGeneral];
         if (x+w>width-15 && x>16) { x=16; y+=37; }
         place(id,x,y,w,31);
         x+=w+6;
     }
-    header=y+46;
+    header=wizard?16:y+46;
     int bottom=0;
     for (const auto& group:groups)
         if (group.page==selectedPage) bottom=std::max(bottom,static_cast<int>(group.bounds.bottom));
@@ -433,9 +545,14 @@ void Options::layout() {
             field.placedDpi=dpi;
         }
     }
-    place(Confirm,width-356,height-43,108,31);
-    place(Apply,width-239,height-43,104,31);
-    place(Cancel,width-126,height-43,110,31);
+    if (wizard) {
+        place(Confirm,width-208,height-43,192,31);
+        place(WizardSkip,width-337,height-43,113,31);
+    } else {
+        place(Confirm,width-356,height-43,108,31);
+        place(Apply,width-239,height-43,104,31);
+        place(Cancel,width-126,height-43,110,31);
+    }
     batch.apply();
     updateScrollbar(track,maxScroll+page,page,scroll);
     InvalidateRect(window,nullptr,FALSE);
@@ -573,7 +690,7 @@ void Options::browse(bool logs) {
     const auto free = std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)>(location, CoTaskMemFree);
     rejectRemote(location);
     SetDlgItemTextW(window, logs ? LogFolder : Folder, location);
-    if (!logs) updateTree();
+    if (!logs && !wizard) updateTree();
 }
 void Options::apply(bool close) {
     endRecord();
@@ -601,11 +718,17 @@ void Options::apply(bool close) {
     }
 }
 void Options::updatePanel() {
-    SetDlgItemTextW(window,UpdateInfo,app.updateText().c_str());
+    const auto text=app.updateText();
+    if (controlText(GetDlgItem(window,UpdateInfo))!=text) SetDlgItemTextW(window,UpdateInfo,text.c_str());
     EnableWindow(GetDlgItem(window,UpdateCheck),app.updateConfigured()&&!app.updateRunning());
     EnableWindow(GetDlgItem(window,UpdateDownload),app.downloadAvailable());
     EnableWindow(GetDlgItem(window,UpdatePage),app.releaseAvailable()&&!app.updateRunning());
     EnableWindow(GetDlgItem(window,UpdateCancel),app.updateRunning());
+    SetDlgItemTextW(window,UpdateInstall,tr(app.packagePortable()?S::UpdateOpenZip:S::UpdateInstall));
+    EnableWindow(GetDlgItem(window,UpdateInstall),app.packageAvailable());
+    EnableWindow(GetDlgItem(window,UpdateFolder),app.packageAvailable());
+    if (app.updateDownloading() && selectedPage==8) SetTimer(window,67,180,nullptr);
+    else KillTimer(window,67);
 }
 void Options::diagnostics() {
     auto info = inspectJournal();
@@ -768,6 +891,7 @@ void Options::endRecord() {
     if (idx>=0 && idx<KeyCount) SetWindowTextW(field,keyLabel(draft.keys[idx]).c_str());
     SetDlgItemTextW(window,KeyStatus,L"");
     InvalidateRect(field,nullptr,TRUE);
+    if (wizard) syncWizard();
 }
 bool Options::input(const MSG& msg) {
     if (msg.message!=WM_KEYDOWN && msg.message!=WM_SYSKEYDOWN) return false;
@@ -834,7 +958,7 @@ LRESULT CALLBACK Options::capture(HWND field,UINT msg,WPARAM w,LPARAM l,UINT_PTR
     return DefSubclassProc(field,msg,w,l);
 }
 void Options::paletteChanged() {
-    colors = Palette::resolve(app.settings.theme);
+    colors=Palette::resolve(wizard?draft.theme:app.settings.theme);
     if (paper) DeleteObject(paper);
     if (backdrop) DeleteObject(backdrop);
     if (recordBrush) DeleteObject(recordBrush);
@@ -856,7 +980,8 @@ void Options::paintButton(const DRAWITEMSTRUCT& item) {
     const bool over = (item.itemState & ODS_SELECTED) || hovered(item.hwndItem);
     const bool helpButton = id >= HelpAutoRun && id <= HelpLog;
     const bool inGroup = helpButton || id == Browse || id == AppFolder || id == Reset ||
-        (id >= LogBrowse && id <= DiagCopy) || (id>=UpdateCheck && id<=UpdateCancel);
+        (id >= LogBrowse && id <= DiagCopy) || (id>=UpdateCheck && id<=UpdateCancel) ||
+        id==WizardAgain || id==UpdateInstall || id==UpdateFolder;
     RECT r = item.rcItem;
     HDC dc = item.hDC;
     FillRect(dc, &r, inGroup ? paper : backdrop);
@@ -953,7 +1078,8 @@ LRESULT CALLBACK Options::paintCheckbox(HWND child, UINT msg, WPARAM w, LPARAM l
     GetClientRect(child, &bounds);
     const auto scale = [&self](int value) { return MulDiv(value, self.dpi, 96); };
     FillRect(dc, &bounds, self.paper);
-    bool checked = SendMessageW(child, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    const bool enabled=IsWindowEnabled(child)!=FALSE;
+    bool checked=enabled && SendMessageW(child,BM_GETCHECK,0,0)==BST_CHECKED;
     auto oldBrush = SelectObject(dc, GetStockObject(DC_BRUSH));
     auto oldPen = SelectObject(dc, GetStockObject(DC_PEN));
     auto oldFont = SelectObject(dc, self.font);
@@ -972,7 +1098,7 @@ LRESULT CALLBACK Options::paintCheckbox(HWND child, UINT msg, WPARAM w, LPARAM l
     RECT textArea = bounds;
     DrawTextW(dc,label.c_str(),static_cast<int>(label.size()),&textArea,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);
     bounds.top += std::max<LONG>(0,(bounds.bottom-(textArea.bottom-textArea.top))/2);
-    putText(dc,label,bounds,DT_WORDBREAK|DT_EDITCONTROL|DT_END_ELLIPSIS,self.colors.ink);
+    putText(dc,label,bounds,DT_WORDBREAK|DT_EDITCONTROL|DT_END_ELLIPSIS,enabled?self.colors.ink:self.colors.muted);
     if (GetFocus() == child) DrawFocusRect(dc, &bounds);
     SelectObject(dc, oldFont);
     SelectObject(dc, oldPen);
@@ -1000,6 +1126,10 @@ void Options::paintPage(HDC dc) {
                 if (top < contentTop && bottom - contentTop < MulDiv(48,dpi,96)) continue;
                 rounded(dc,{scaledX(g.bounds.left),top,scaledX(g.bounds.right),bottom},
                         MulDiv(13,dpi,96),colors.paper,colors.border);
+            }
+            if (wizard) {
+                constexpr Glyph glyphs[]{Glyph::Clipboard,Glyph::Check,Glyph::Save,Glyph::Image};
+                for (int i=0;i<4;++i) drawIcon(dc,glyphs[i],scaledX(481),scaledY(116+i*88),MulDiv(21,dpi,96),colors.accent);
             }
             RestoreDC(dc,clip);
         }
@@ -1048,7 +1178,7 @@ LRESULT Options::dispatch(UINT msg, WPARAM w, LPARAM l) {
     case WM_CREATE:
         dpi = GetDpiForWindow(window);
         paletteChanged();
-        build();
+        if (wizard) buildWizard(); else build();
         layout();
         return 0;
     case WM_APP+30: updatePanel(); return 0;
@@ -1095,6 +1225,7 @@ LRESULT Options::dispatch(UINT msg, WPARAM w, LPARAM l) {
         if (w == VK_PRIOR || w == VK_NEXT) { scroll += w == VK_PRIOR ? -70 : 70; layout(); return 0; }
         break;
     case WM_SETTINGCHANGE: case WM_SYSCOLORCHANGE: paletteChanged(); return 0;
+    case WM_TIMER: if (w==67) { updatePanel(); return 0; } break;
     case WM_ERASEBKGND: return 1;
     case WM_PRINTCLIENT: paintPage(reinterpret_cast<HDC>(w)); return 0;
     case WM_PAINT: {
@@ -1136,6 +1267,26 @@ LRESULT Options::dispatch(UINT msg, WPARAM w, LPARAM l) {
         break;
     }
     case WM_COMMAND:
+        if (wizard) {
+            const auto id=LOWORD(w), notification=HIWORD(w);
+            if (notification==CBN_SELCHANGE) {
+                if (id==WizardPreset) setWizardPreset(static_cast<int>(SendDlgItemMessageW(window,WizardPreset,CB_GETCURSEL,0,0)));
+                if (id==Mode) SendDlgItemMessageW(window,WizardPreset,CB_SETCURSEL,2,0);
+                if (id==Theme) {
+                    draft.theme=static_cast<int>(SendDlgItemMessageW(window,Theme,CB_GETCURSEL,0,0));
+                    paletteChanged();
+                }
+                syncWizard();
+                return 0;
+            }
+            if (notification==BN_CLICKED) {
+                if (id==AutoImages || id==AutoText) SendDlgItemMessageW(window,WizardPreset,CB_SETCURSEL,2,0);
+                if (id==Browse) browse();
+                if (id==Confirm || id==IDOK) finishWizard(false);
+                if (id==WizardSkip) finishWizard(true);
+            }
+            return 0;
+        }
         if (HIWORD(w) == EN_CHANGE || HIWORD(w) == CBN_SELCHANGE) {
             if (LOWORD(w) == Folder || LOWORD(w) == Pattern || LOWORD(w) == Layout) updateTree();
             if (LOWORD(w) == LogFolder && !loading)
@@ -1155,6 +1306,7 @@ LRESULT Options::dispatch(UINT msg, WPARAM w, LPARAM l) {
             }
             if (LOWORD(w) >= SectionGeneral && LOWORD(w) <= SectionUpdates) {
                 selectedPage = LOWORD(w) - SectionGeneral;
+                if (selectedPage!=8) KillTimer(window,67);
                 scroll = 0;
                 layout();
                 if (selectedPage == 4) memoryStats();
@@ -1163,6 +1315,12 @@ LRESULT Options::dispatch(UINT msg, WPARAM w, LPARAM l) {
                 return 0;
             }
             switch (LOWORD(w)) {
+            case WizardAgain: {
+                const auto target=owner;
+                DestroyWindow(window);
+                PostMessageW(target,setupAction,0,0);
+                return 0;
+            }
             case IDOK: case Confirm: apply(true); return 0;
             case IDCANCEL: case Cancel: DestroyWindow(window); return 0;
             case Apply: apply(false); return 0;
@@ -1171,13 +1329,15 @@ LRESULT Options::dispatch(UINT msg, WPARAM w, LPARAM l) {
             case UpdateDownload: app.downloadUpdate(); updatePanel(); return 0;
             case UpdatePage: app.openRelease(); return 0;
             case UpdateCancel: app.cancelUpdates(); return 0;
+            case UpdateInstall: app.openUpdatePackage(); updatePanel(); return 0;
+            case UpdateFolder: app.openUpdateFolder(); return 0;
             case ResetGeometry:
                 draft.compactWidth=520; draft.compactHeight=462;
                 draft.compactPosition=false;
                 SetDlgItemTextW(window,ResetGeometry,tr(S::ResetPending));
                 InvalidateRect(GetDlgItem(window,ResetGeometry),nullptr,FALSE);
                 return 0;
-            case Reset: draft = Settings::defaults(); fill(); return 0;
+            case Reset: draft=Settings::defaults(); draft.setupComplete=app.settings.setupComplete; fill(); return 0;
             case AppFolder: openFolder(fs::path(modulePath()).parent_path()); return 0;
             case LogBrowse: case LogDefault: case LogLatest: case LogOpenFolder:
             case LogClear: case DiagRefresh: case DiagCopy: diagnosticCommand(LOWORD(w)); return 0;
@@ -1212,11 +1372,17 @@ LRESULT CALLBACK Options::procedure(HWND window, UINT msg, WPARAM w, LPARAM l) {
     try { return state->dispatch(msg, w, l); }
     catch (...) {
         journalEvent(LogLevel::Warn,"SettingsUI","Settings action failed");
+#ifdef CS_UI_FIXTURE
+        if (state->wizard && msg==WM_COMMAND) {
+            SetDlgItemTextW(window,KeyStatus,errorText().c_str());
+            return 0;
+        }
+#endif
         MessageBoxW(window, errorText().c_str(), tr(S::SettingsErrorTitle), MB_OK | MB_ICONWARNING);
         return msg == WM_CREATE ? -1 : 0;
     }
 }
-HWND Options::create(HWND owner, App& app) {
+HWND Options::create(HWND owner,App& app,bool wizard) {
     WNDCLASSW cls{};
     cls.lpfnWndProc = procedure;
     cls.hInstance = GetModuleHandleW(nullptr);
@@ -1224,14 +1390,14 @@ HWND Options::create(HWND owner, App& app) {
     cls.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     cls.hIcon = LoadIconW(cls.hInstance, MAKEINTRESOURCEW(resourceIcon));
     RegisterClassW(&cls);
-    auto state = std::make_unique<Options>(owner, app);
+    auto state=std::make_unique<Options>(owner,app,wizard);
     POINT cursor{};
     GetCursorPos(&cursor);
     MONITORINFO monitor{sizeof monitor};
     GetMonitorInfoW(IsWindowVisible(owner) ? MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST) :
         MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST), &monitor);
     UINT dpi = IsWindowVisible(owner) ? GetDpiForWindow(owner) : GetDpiForSystem();
-    RECT bounds{0, 0, MulDiv(752, dpi, 96), MulDiv(581, dpi, 96)};
+    RECT bounds{0,0,MulDiv(752,dpi,96),MulDiv(wizard?717:581,dpi,96)};
     const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MAXIMIZEBOX |
         WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
     AdjustWindowRectExForDpi(&bounds, style, FALSE, WS_EX_CONTROLPARENT, dpi);
@@ -1243,7 +1409,7 @@ HWND Options::create(HWND owner, App& app) {
 #ifdef CS_UI_FIXTURE
     if (fixtureDwm()) ex|=WS_EX_NOACTIVATE;
 #endif
-    auto window = CreateWindowExW(ex, cls.lpszClassName, tr(S::SettingsTitle),
+    auto window=CreateWindowExW(ex,cls.lpszClassName,tr(wizard?S::SetupTitle:S::SettingsTitle),
         style, x, y, width, height, owner, nullptr, cls.hInstance, &state);
     if (window) {
         #ifdef CS_UI_FIXTURE
@@ -1253,12 +1419,12 @@ HWND Options::create(HWND owner, App& app) {
         #else
         ShowWindow(window, SW_SHOWNORMAL);
         SetForegroundWindow(window);
-        SetFocus(GetDlgItem(window, SectionGeneral));
+        SetFocus(GetDlgItem(window,wizard?WizardPreset:SectionGeneral));
         #endif
     }
     return window;
 }
 }
-HWND createSettings(HWND owner, App& app) { return Options::create(owner, app); }
+HWND createSettings(HWND owner,App& app,bool wizard) { return Options::create(owner,app,wizard); }
 bool settingsInput(HWND hwnd,const MSG& msg) { return Options::handleInput(hwnd,msg); }
 }

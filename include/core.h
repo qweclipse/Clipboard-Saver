@@ -27,7 +27,8 @@ struct Handle {
 
 struct Error : std::exception {
     std::wstring message;
-    explicit Error(std::wstring value) : message(std::move(value)) {}
+    DWORD code{};
+    explicit Error(std::wstring value,DWORD error=0) : message(std::move(value)),code(error) {}
 };
 [[noreturn]] void fail(const wchar_t* operation, DWORD code = GetLastError());
 void check(HRESULT value, const wchar_t* operation);
@@ -55,14 +56,15 @@ enum ChoiceAction { ChooseOnly, CopyItem, PasteItem };
 enum WindowPlacement { WindowAuto, WindowCaret, WindowMouse, WindowLast, WindowCorner };
 
 struct Settings {
-    static constexpr unsigned currentSchema = 3;
+    static constexpr unsigned currentSchema = 4;
     unsigned schema = 0;
     fs::path folder;
     fs::path logFolder;
     std::wstring pattern = L"{default}";
-    int layout = 0, duplicate = 1, collision = 0, theme = 1, prefer = 0, uiLanguage = 0, logLevel = 2;
+    int layout = 0, duplicate = 1, collision = 0, theme = 0, prefer = 0, uiLanguage = 0, logLevel = 2;
     unsigned memory = 32, cache = 8;
-    bool automatic = false, images = true, text = false, notice = true, successNotice = true;
+    bool automatic = false, images = true, text = false, notice = false, successNotice = true;
+    bool setupComplete = false;
     bool autorun = false, startTray = false, closeTray = true;
     bool clickCopy = true, closeAfterCopy = true, dismissOnBlur = true;
     bool replaceWinV = false, copyTime = true, clearCache = true, logging = true;
@@ -98,11 +100,19 @@ struct Payload {
     bool dib = false;
 };
 struct ClipResult {
-    enum Status { Ready, Busy, Changed, Excluded, Unsupported } status = Unsupported;
+    enum Status { Ready, Busy, Changed, Excluded, Unsupported, Pending, Disabled, TooLarge } status = Unsupported;
     Payload payload;
+    DWORD sequence{};
 };
+struct ClipboardMoment {
+    DWORD sequence{};
+    HWND owner{};
+    bool operator==(const ClipboardMoment&) const = default;
+};
+inline ClipboardMoment clipboardMoment() { return {GetClipboardSequenceNumber(),GetClipboardOwner()}; }
+inline constexpr size_t maxClipboardImage=256ull<<20;
 ClipResult currentClipboard(HWND owner, DWORD expected, bool automatic, const Settings& settings,
-                            std::optional<Kind> kind = std::nullopt);
+                            std::optional<Kind> kind = std::nullopt,std::optional<HWND> expectedOwner={});
 
 struct Preview {
     unsigned width{}, height{}, sourceWidth{}, sourceHeight{};

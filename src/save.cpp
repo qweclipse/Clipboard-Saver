@@ -263,16 +263,30 @@ SaveResult FileSaver::save(const Settings& settings, const Stamp& stamp, const P
     }
 
     verifyActive();
-    ensureLocalDirectory(requested.parent_path());
+    try { ensureLocalDirectory(requested.parent_path()); }
+    catch (const Error& error) {
+        journalEvent(LogLevel::Error,"Storage","Export directory unavailable",error.code);
+        throw;
+    }
     TempFile temp(requested.parent_path());
-    if (image) encodePng(factory.Get(), image.Get(), temp.path);
+    if (image) {
+        try { encodePng(factory.Get(), image.Get(), temp.path); }
+        catch (const Error& error) {
+            journalEvent(LogLevel::Error,"Storage","PNG encoding failed",error.code);
+            throw;
+        }
+    }
     {
         Handle file(CreateFileW(temp.path.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
         if (!file) fail(tr(S::OpenTempFile));
         if (!image) {
             DWORD written{};
             if (!WriteFile(file.value, text.data(), static_cast<DWORD>(text.size()), &written, nullptr) ||
-                written != text.size()) fail(tr(S::WriteText));
+                written != text.size()) {
+                const auto error=GetLastError();
+                journalEvent(LogLevel::Error,"Storage","TXT write failed",error);
+                fail(tr(S::WriteText),error);
+            }
         }
         if (!FlushFileBuffers(file.value)) fail(tr(S::FlushFile));
     }

@@ -43,24 +43,29 @@ Worker::Worker(HWND window, fs::path index) : running([this, window, index = std
     }
     FileSaver saver(index);
     for (;;) {
-        Job run;
+        Task task;
         {
             std::unique_lock guard(lock);
             available.wait(guard, [this] {
                 return stopping || std::ranges::any_of(tasks, [](const auto& queue) { return !queue.empty(); });
             });
-            if (stopping && tasks[Journal].empty() && tasks[User].empty()) break;
+            if (stopping && tasks[Journal].empty() && tasks[User].empty() && tasks[Auto].empty()) break;
             for (auto& queue : tasks) if (!queue.empty()) {
-                run = std::move(queue.front());
+                task = std::move(queue.front());
                 queue.pop_front();
                 break;
             }
         }
-        try { run(saver, done); }
+        try { task.run(saver, done); }
         catch (...) {
             WorkResult result;
             result.message = errorText();
             done(std::move(result));
+        }
+        if (task.bytes) {
+            task.run={};
+            std::scoped_lock guard(lock);
+            autoBytes-=task.bytes;
         }
     }
     RoUninitialize();
@@ -69,7 +74,7 @@ Worker::~Worker() {
     {
         std::scoped_lock guard(lock);
         stopping = true;
-        for (int i : {Auto, Peek, View}) tasks[i].clear();
+        for (int i : {Peek, View}) tasks[i].clear();
     }
     available.notify_one();
     running.join();
@@ -80,13 +85,14 @@ bool Worker::enqueue(Priority priority, Job job) {
         auto& queue = tasks[priority];
         constexpr size_t limit[]{8, 4, 1, 64, 50};
         if (stopping || queue.size() >= limit[priority]) return false;
-        queue.push_back(std::move(job));
+        queue.push_back({std::move(job)});
     }
     available.notify_one();
     return true;
 }
 void Worker::clear(Priority priority) {
     std::scoped_lock guard(lock);
+    if (priority==Auto) for (const auto& task:tasks[Auto]) autoBytes-=task.bytes;
     tasks[priority].clear();
 }
 bool Worker::urgent() {

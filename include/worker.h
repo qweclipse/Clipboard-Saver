@@ -49,9 +49,11 @@ public:
     using Sink = std::function<void(WorkResult)>;
     using Job = std::function<void(FileSaver&, const Sink&)>;
 private:
+    struct Task { Job run; size_t bytes{}; };
     std::mutex lock;
     std::condition_variable available;
-    std::deque<Job> tasks[PriorityCount];
+    std::deque<Task> tasks[PriorityCount];
+    size_t autoBytes{};
     std::deque<WorkResult> results;
     bool stopping = false;
     std::thread running;
@@ -59,9 +61,26 @@ public:
     Worker(HWND window, fs::path index);
     ~Worker();
     bool enqueue(Priority priority, Job job);
+    bool saveAuto(Settings settings,Stamp stamp,Payload payload);
     void clear(Priority priority);
     bool urgent();
     std::deque<WorkResult> take();
+};
+
+class AutoCapture {
+    struct Request { ClipboardMoment clipboard; Settings settings; Stamp stamp; unsigned epoch; ULONGLONG started; };
+    Worker& worker;
+    std::mutex lock;
+    std::condition_variable_any wake;
+    std::optional<Request> pending;
+    std::optional<ClipboardMoment> active,lastSnapshot;
+    unsigned epoch{};
+    std::jthread thread;
+    void run(std::stop_token stop);
+public:
+    explicit AutoCapture(Worker& saver) : worker(saver),thread([this](std::stop_token stop){run(stop);}) {}
+    void submit(ClipboardMoment clipboard,const Settings& settings);
+    void cancel();
 };
 
 std::wstring shorten(std::wstring_view value);

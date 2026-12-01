@@ -68,7 +68,7 @@ ru.Downgrade=В выбранном каталоге уже находится б
 [Tasks]
 Name: "startmenu"; Description: "{cm:StartMenu}"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
-Name: "startup"; Description: "{cm:Startup}"; Flags: unchecked; Check: FirstInstall
+Name: "startup"; Description: "{cm:Startup}"; Check: OfferStartup
 
 [Files]
 Source: "{#AppExe}"; DestDir: "{app}"; DestName: "ClipboardSaver.exe"; Flags: ignoreversion
@@ -79,18 +79,30 @@ Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\resources\icons\LICENSE"; DestDir: "{app}"; DestName: "Lucide-LICENSE.txt"; Flags: ignoreversion
 
 [Icons]
+#ifdef TestBuild
+Name: "{app}\QaShortcuts\Start\Clipboard Saver"; Filename: "{app}\ClipboardSaver.exe"; Tasks: startmenu
+Name: "{app}\QaShortcuts\Desktop\Clipboard Saver"; Filename: "{app}\ClipboardSaver.exe"; Tasks: desktopicon
+#else
 Name: "{userprograms}\Clipboard Saver"; Filename: "{app}\ClipboardSaver.exe"; Tasks: startmenu
 Name: "{userdesktop}\Clipboard Saver"; Filename: "{app}\ClipboardSaver.exe"; Tasks: desktopicon
+#endif
 
 [Run]
-Filename: "{app}\ClipboardSaver.exe"; Description: "{cm:StartApplication}"; Flags: postinstall nowait skipifsilent unchecked
+#ifndef TestBuild
+Filename: "{app}\ClipboardSaver.exe"; Description: "{cm:StartApplication}"; Flags: postinstall nowait skipifsilent
+#endif
 
 [Code]
 const
+#ifdef TestBuild
+  RunKey = 'Software\ClipboardSaver\InstallerQA\Run';
+#else
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+#endif
   RunValue = 'ClipboardSaver';
 var
   PortablePage: TInputFileWizardPage;
+  ExistingInstall, LegacyInstall: Boolean;
 
 function ConfigFile: String;
 begin
@@ -103,7 +115,12 @@ end;
 
 function FirstInstall: Boolean;
 begin
-  Result := not FileExists(ExpandConstant('{app}\ClipboardSaver.exe'));
+  Result := not ExistingInstall and not FileExists(ExpandConstant('{app}\ClipboardSaver.exe'));
+end;
+
+function OfferStartup: Boolean;
+begin
+  Result := FirstInstall and not WizardSilent;
 end;
 
 procedure InitializeWizard;
@@ -122,6 +139,21 @@ begin
 end;
 
 function GetDriveTypeW(Root: String): Cardinal; external 'GetDriveTypeW@kernel32.dll stdcall';
+function GetPrivateProfileSectionW(Section, Buffer: String; Size: Cardinal; Filename: String): Cardinal;
+  external 'GetPrivateProfileSectionW@kernel32.dll stdcall';
+
+function LanguageOnlySeed(Config: String): Boolean;
+var
+  Buffer, Seed, LanguageValue: String;
+  Count: Cardinal;
+begin
+  SetLength(Buffer, 256);
+  Count := GetPrivateProfileSectionW('ClipboardSaver', Buffer, Length(Buffer), Config);
+  LanguageValue := GetIniString('ClipboardSaver','uiLanguage','',Config);
+  Seed := 'uiLanguage=' + LanguageValue;
+  Result := (Count = 0) or (((LanguageValue = '0') or (LanguageValue = '1')) and (Count = Length(Seed) + 1) and
+    (CompareText(Copy(Buffer, 1, Length(Seed)), Seed) = 0));
+end;
 
 function NextButtonClick(PageID: Integer): Boolean;
 var
@@ -148,13 +180,16 @@ var
 #endif
 begin
   Result := '';
+  ExistingInstall := FileExists(ExpandConstant('{app}\ClipboardSaver.exe'));
   if not FileExists(ExpandConstant('{tmp}\ClipboardSaver-shutdown.exe')) then
     ExtractTemporaryFile('ClipboardSaver-shutdown.exe');
-  if GetPackedVersion(ExpandConstant('{app}\ClipboardSaver.exe'), Existing) and
-    GetPackedVersion(ExpandConstant('{tmp}\ClipboardSaver-shutdown.exe'), ThisVersion) and
-    (ComparePackedVersion(Existing, ThisVersion) > 0) then begin
-    Result := CustomMessage('Downgrade');
-    Exit;
+  if GetPackedVersion(ExpandConstant('{app}\ClipboardSaver.exe'), Existing) then begin
+    LegacyInstall := ComparePackedVersion(Existing, PackVersionComponents(1,3,0,0)) < 0;
+    if GetPackedVersion(ExpandConstant('{tmp}\ClipboardSaver-shutdown.exe'), ThisVersion) and
+       (ComparePackedVersion(Existing, ThisVersion) > 0) then begin
+      Result := CustomMessage('Downgrade');
+      Exit;
+    end;
   end;
 #ifndef TestBuild
   if FindWindowByClassName('ClipboardSaver.MainWindow') <> 0 then begin
@@ -175,6 +210,7 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Config, OldCommand: String;
+  StartSelected: Boolean;
 begin
   if CurStep <> ssPostInstall then Exit;
   Config := ConfigFile;
@@ -189,15 +225,18 @@ begin
         RaiseException(CustomMessage('TransferFailed'));
     end;
   end;
-#ifndef TestBuild
-  if WizardIsTaskSelected('startup') then begin
+  if LegacyInstall and LanguageOnlySeed(Config) then
+    if not SetIniString('ClipboardSaver','setupComplete','1',Config) then
+      RaiseException(CustomMessage('TransferFailed'));
+  if WizardSilent then StartSelected := ExpandConstant('{param:AUTOSTART|0}') = '1'
+  else StartSelected := WizardIsTaskSelected('startup');
+  if not ExistingInstall and StartSelected then begin
     if not RegQueryStringValue(HKCU, RunKey, RunValue, OldCommand) then begin
       RegWriteStringValue(HKCU, RunKey, RunValue, StartupCommand);
     end else if CompareText(OldCommand, StartupCommand) <> 0 then begin
       Log('Existing ClipboardSaver sign-in command preserved.');
     end;
   end;
-#endif
 end;
 
 function InitializeUninstall: Boolean;
@@ -220,10 +259,8 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Existing: String;
 begin
-#ifndef TestBuild
   if (CurUninstallStep = usUninstall) and
     RegQueryStringValue(HKCU, RunKey, RunValue, Existing) and
     (CompareText(Existing, StartupCommand) = 0) then
     RegDeleteValue(HKCU, RunKey, RunValue);
-#endif
 end;

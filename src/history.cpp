@@ -409,51 +409,45 @@ void App::processResults() {
     }
     if (redraw) rebuildList();
 }
-void App::clipboardEvent(DWORD sequence) {
-    if (selectingClipboard || sequence == observed) return;
-    observed = sequence;
-    if (settings.automatic && !paused && (settings.images || settings.text)) saveCurrent(true, sequence);
+void App::clipboardEvent(ClipboardMoment event) {
+    if (selectingClipboard || event==observed) return;
+    observed=event;
+    if (settings.automatic && !paused && (settings.images || settings.text)) {
+        if (!autoCapture) autoCapture=std::make_unique<AutoCapture>(*worker);
+        autoCapture->submit(event,settings);
+    }
     if (IsWindowVisible(window) && !historyAvailable && systemLink && !listing) liveFallback();
 }
-void App::saveCurrent(bool automatic, DWORD sequence, const fs::path& path, std::optional<Kind> kind) {
+void App::saveCurrent(DWORD sequence,const fs::path& path,std::optional<Kind> kind) {
     Stamp at;
     GetLocalTime(&at.time);
     at.id = L"current:" + std::to_wstring(sequence);
-    bool queued = worker->enqueue(automatic ? Worker::Auto : Worker::User,
-        [window = window, automatic, sequence, value = settings, stamp = std::move(at), path, kind,
-         active = &generation, epoch = generation.load()](FileSaver& saver, const Worker::Sink& finish) mutable {
+    bool queued=worker->enqueue(Worker::User,
+        [sequence,value=settings,stamp=std::move(at),path,kind](FileSaver& saver,const Worker::Sink& finish) {
             WorkResult result;
-            result.automatic = automatic;
             result.id = stamp.id;
             try {
                 ClipResult data;
                 for (int attempt = 0; attempt < 5; ++attempt) {
-                    if (automatic && active->load() != epoch) return;
 #ifdef CS_UI_FIXTURE
-                    if (sequence==UINT_MAX) {
-                        data={ClipResult::Ready,Payload{Kind::Text,L"Automatic synthetic export",{},false}};
-                        break;
-                    }
                     return;
 #else
-                    data = currentClipboard(window, sequence, automatic, value, kind);
+                    data=currentClipboard(nullptr,sequence,false,value,kind);
 #endif
-                    if (data.status != ClipResult::Busy || attempt == 4) break;
+                    if (data.status!=ClipResult::Busy && data.status!=ClipResult::Pending) break;
                     Sleep(35);
                 }
                 if (data.status == ClipResult::Ready) {
-                    auto file = saver.save(value, stamp, data.payload, path, automatic ? active : nullptr, epoch);
+                    auto file=saver.save(value,stamp,data.payload,path);
                     result.path = std::move(file.path);
                     result.duplicate = file.duplicate;
-                } else if (data.status == ClipResult::Busy) {
+                } else if (data.status==ClipResult::Busy || data.status==ClipResult::Pending) {
                     journalEvent(LogLevel::Warn, "Clipboard", "Clipboard remained busy");
                     result.message = tr(S::ClipboardBusy);
                 }
-                else if (automatic) return;
                 else if (data.status == ClipResult::Changed) result.message = tr(S::ClipboardChanged);
                 else result.message = tr(S::ClipboardEmpty);
             } catch (...) {
-                if (automatic && active->load() != epoch) return;
                 journalEvent(LogLevel::Error, "Storage", "Current clipboard save failed");
                 result.message = errorText();
             }
@@ -462,9 +456,9 @@ void App::saveCurrent(bool automatic, DWORD sequence, const fs::path& path, std:
     if (!queued) {
         journalEvent(LogLevel::Warn, "Worker", "Save queue full");
         setStatus(tr(S::QueueFull));
-        if (settings.notice && !IsWindowVisible(window) && !automatic)
+        if (settings.notice && !IsWindowVisible(window))
             updateTray(false, tr(S::QueueFull), true);
-    } else if (!automatic) setStatus(tr(S::SavingCurrent));
+    } else setStatus(tr(S::SavingCurrent));
 }
 void App::saveRow(Row& row, Kind kind, bool choosePath) {
     auto item = row.item;
@@ -477,7 +471,7 @@ void App::saveRow(Row& row, Kind kind, bool choosePath) {
         if (path.empty()) return;
     }
     if (item.current()) {
-        saveCurrent(false, item.sequence, path, kind);
+        saveCurrent(item.sequence,path,kind);
         return;
     }
     auto queued = worker->enqueue(Worker::User, [item = std::move(item), kind, path, value = settings]
@@ -511,7 +505,7 @@ void App::copyRow(Row& row,bool paste) {
     try {
 #ifdef CS_UI_FIXTURE
         selectingClipboard=false;
-        observed=fixtureClipboardSequence;
+        observed={fixtureClipboardSequence,nullptr};
 #else
         auto result = dt::Clipboard::SetHistoryItemAsContent(row.item.native);
         selectingClipboard=false;
@@ -520,9 +514,9 @@ void App::copyRow(Row& row,bool paste) {
             setStatus(tr(S::CopyFailedRefresh));
             return;
         }
-        observed=GetClipboardSequenceNumber();
+        observed=clipboardMoment();
 #endif
-        if (paste) queuePaste(target,observed);
+        if (paste) queuePaste(target,observed.sequence);
 #ifdef CS_UI_FIXTURE
         else ++fixtureCopies;
 #else

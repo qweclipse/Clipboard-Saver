@@ -5,7 +5,9 @@ param(
     [string]$Report = 'build/ui-fixture.json',
     [switch]$MeasureOnly,
     [switch]$CompactProfile,
-    [switch]$DwmProfile
+    [switch]$DwmProfile,
+    [switch]$WizardProfile,
+    [switch]$UpdateProfile
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
@@ -193,6 +195,13 @@ function Wait-For([scriptblock]$Probe, [string]$What, [int]$Timeout = 10000) {
 function Assert-Fixture($Condition, [string]$Failure) {
     if (-not $Condition) { throw $Failure }
 }
+function Read-FixtureConfig {
+    $stream = [IO.File]::Open($ini,[IO.FileMode]::Open,[IO.FileAccess]::Read,
+        ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+    $reader = [IO.StreamReader]::new($stream)
+    try { $reader.ReadToEnd() }
+    finally { $reader.Dispose() }
+}
 function Sample($Process) {
     $Process.Refresh()
     @{
@@ -200,6 +209,7 @@ function Sample($Process) {
         PrivateMiB = [Math]::Round($Process.PrivateMemorySize64 / 1MB, 2)
         Gdi = [FixtureWindow]::Gdi($Process.Handle)
         Handles = $Process.HandleCount
+        Threads = $Process.Threads.Count
     }
 }
 function Snapshot([IntPtr]$Window, [string]$Name) {
@@ -221,7 +231,7 @@ $exe = Join-Path $trial UiFixture.exe
 $ini = Join-Path $trial ClipboardSaver.ini
 $logDir = Join-Path $trial Logs
 $exportDir = Join-Path $trial Export
-function Start-Fixture([int]$Language,[int]$Theme,[switch]$KeepConfig,[switch]$DefaultClick) {
+function Start-Fixture([int]$Language,[int]$Theme,[switch]$KeepConfig,[switch]$DefaultClick,[switch]$Startup) {
     if (!$KeepConfig) { @('[ClipboardSaver]', 'startTray=1', "clickCopy=$([int]$DefaultClick.IsPresent)", 'text=0', 'images=0', 'previewFade=0',
         'previewDelay=200', 'previewClose=130', 'previewSize=550', 'dismissOnBlur=1', 'logLevel=3',
         "logFolder=$logDir", "folder=$exportDir", "uiLanguage=$Language", "theme=$Theme") | Set-Content -Encoding Unicode -LiteralPath $ini }
@@ -230,7 +240,8 @@ function Start-Fixture([int]$Language,[int]$Theme,[switch]$KeepConfig,[switch]$D
         @('compactPlacement=3','compactPosition=1',"compactX=$($anchor[0])","compactY=$($anchor[1])") |
             Add-Content -Encoding Unicode -LiteralPath $ini
         Start-Process -FilePath $exe -WorkingDirectory $trial -WindowStyle Hidden -PassThru -Environment @{CS_FIXTURE_DWM='1'}
-    } else { Start-Process -FilePath $exe -WorkingDirectory $trial -WindowStyle Hidden -PassThru }
+    } elseif ($Startup) { Start-Process -FilePath $exe -WorkingDirectory $trial -ArgumentList '--startup' -WindowStyle Hidden -PassThru }
+    else { Start-Process -FilePath $exe -WorkingDirectory $trial -WindowStyle Hidden -PassThru }
 }
 function View-Row([IntPtr]$Main,[int]$Index,[bool]$Hover=$false) {
     [FixtureWindow]::Message($Main,0x8068,$Index,[int]$Hover) | Out-Null
@@ -292,10 +303,108 @@ function In-Option([IntPtr]$Options,[int]$Control,[int]$Key,[int]$Modifiers=0,[i
     [FixtureWindow]::Message($Options,0x8075,($Control+65536*$Command),($Key+65536*$Modifiers))
 }
 function Main-Window($Process) { Wait-For { [FixtureWindow]::Find('ClipboardSaver.UiFixture',$Process.Id) } 'fixture main window' }
+function Select-Option([IntPtr]$Window,[int]$Control,[int]$Index) {
+    [FixtureWindow]::Message([FixtureWindow]::GetDlgItem($Window,$Control),0x014E,$Index) | Out-Null
+    [FixtureWindow]::Message($Window,0x0111,(65536+$Control)) | Out-Null
+}
 $result = [ordered]@{}
 $p = $null
 $main = [IntPtr]::Zero
 try {
+    if ($UpdateProfile) {
+        $p = Start-Fixture 1 2
+        $main = Main-Window $p
+        [FixtureWindow]::Message($main,0x0111,105) | Out-Null
+        $options = Wait-For { $child = [FixtureWindow]::Find('ClipboardSaver.Settings',$p.Id); if ([FixtureWindow]::GetDlgItem($child,611) -ne [IntPtr]::Zero) { $child } } 'update controls'
+        [FixtureWindow]::Message($options,0x0111,508) | Out-Null
+        $check = [FixtureWindow]::GetDlgItem($options,611)
+        $status = [FixtureWindow]::GetDlgItem($options,610)
+        Assert-Fixture ([FixtureWindow]::IsWindowEnabled($check)) 'The release update channel is disabled.'
+        $result.BeforeCheck = Sample $p
+        $cpu = $p.TotalProcessorTime.TotalMilliseconds
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        [FixtureWindow]::Message($options,0x0111,611) | Out-Null
+        $result.DuringCheck = Sample $p
+        Wait-For { [FixtureWindow]::IsWindowEnabled($check) } 'update check completion' 20000 | Out-Null
+        $result.CheckWallMs = [Math]::Round($clock.Elapsed.TotalMilliseconds,1)
+        $p.Refresh()
+        $result.CheckCpuMs = $p.TotalProcessorTime.TotalMilliseconds-$cpu
+        $result.AfterCheck = Sample $p
+        Assert-Fixture ([FixtureWindow]::Text($status) -match 'v1\.2\.3') 'The official baseline metadata was not displayed.'
+        $result.Status = 'PASS'
+        $result | ConvertTo-Json -Depth 5 | Tee-Object -FilePath $Report
+        return
+    }
+    if ($WizardProfile) {
+        @('[ClipboardSaver]','uiLanguage=1',"logFolder=$logDir") | Set-Content -Encoding Unicode -LiteralPath $ini
+        $p = Start-Fixture 1 0 -KeepConfig -Startup
+        $main = Main-Window $p
+        Assert-Fixture ([FixtureWindow]::Find('ClipboardSaver.Settings',$p.Id) -eq [IntPtr]::Zero) 'Sign-in startup opened the wizard.'
+        [FixtureWindow]::Message($main,0x8014) | Out-Null
+        Wait-For { [FixtureWindow]::Find('ClipboardSaver.Settings',$p.Id) } 'deferred wizard' | Out-Null
+        Stop-Fixture $p $main
+        $result.DeferredAtSignIn = 'PASS'
+        foreach ($language in 0,1) {
+            @('[ClipboardSaver]',"uiLanguage=$language","logFolder=$logDir") | Set-Content -Encoding Unicode -LiteralPath $ini
+            $p = Start-Fixture $language 0 -KeepConfig
+            $main = Main-Window $p
+            $wizard = Wait-For { $child = [FixtureWindow]::Find('ClipboardSaver.Settings',$p.Id); if ([FixtureWindow]::GetDlgItem($child,744) -ne [IntPtr]::Zero) { $child } } 'first-run wizard controls'
+            $tag = if ($language) { 'en' } else { 'ru' }
+            $field = [FixtureWindow]::GetDlgItem($wizard,419)
+            $notice = [FixtureWindow]::GetDlgItem($wizard,404)
+            $images = [FixtureWindow]::GetDlgItem($wizard,410)
+            $text = [FixtureWindow]::GetDlgItem($wizard,411)
+            $mode = [FixtureWindow]::GetDlgItem($wizard,409)
+            Assert-Fixture ([FixtureWindow]::Message($notice,0xF0) -eq 0) 'Fresh notifications are enabled.'
+            [FixtureWindow]::SetText($field,'C:\Examples\Clipboard Saver')
+            Select-Option $wizard 741 0
+            Assert-Fixture (([FixtureWindow]::Message($mode,0x0147) -eq 0) -and
+                ![FixtureWindow]::IsWindowEnabled($images)) 'Regular preset did not switch to manual.'
+            Select-Option $wizard 408 1
+            Snapshot $wizard "setup-light-$tag"
+            Select-Option $wizard 741 1
+            Assert-Fixture (([FixtureWindow]::Message($mode,0x0147) -eq 1) -and
+                ([FixtureWindow]::Message($images,0xF0) -eq 1) -and ([FixtureWindow]::Message($text,0xF0) -eq 0)) 'Screenshot preset is not image-only.'
+            Assert-Fixture ([FixtureWindow]::Text($field) -eq 'C:\Examples\Clipboard Saver') 'Preset replaced the folder.'
+            Select-Option $wizard 742 1
+            Assert-Fixture ([FixtureWindow]::Text([FixtureWindow]::GetDlgItem($wizard,743)) -eq 'Win+V') 'The guide did not follow the hotkey.'
+            Select-Option $wizard 742 2
+            Assert-Fixture ([FixtureWindow]::Text([FixtureWindow]::GetDlgItem($wizard,743)) -eq 'Win+Shift+V') 'The additional Win shortcut did not update the guide.'
+            Select-Option $wizard 742 0
+            Select-Option $wizard 408 2
+            Snapshot $wizard "setup-dark-$tag"
+            [FixtureWindow]::Message($text,0xF1,1) | Out-Null
+            [FixtureWindow]::Message($wizard,0x0111,411) | Out-Null
+            Assert-Fixture ([FixtureWindow]::Message([FixtureWindow]::GetDlgItem($wizard,741),0x0147) -eq 2) 'Manual format change did not activate the custom preset.'
+            if ($language) {
+                [FixtureWindow]::SetText($field,$exportDir)
+                [FixtureWindow]::Message($wizard,0x0111,435) | Out-Null
+            } else { [FixtureWindow]::Message($wizard,0x0111,744) | Out-Null }
+            Wait-For { [FixtureWindow]::Find('ClipboardSaver.Settings',$p.Id) -eq [IntPtr]::Zero } 'wizard close' | Out-Null
+            $saved = Get-Content -LiteralPath $ini -Raw
+            Assert-Fixture ($saved -match '(?m)^setupComplete=1\r?$' -and $saved -match '(?m)^notice=0\r?$') 'Wizard marker or notification preference was not stored.'
+            $expected = if ($language) { 1 } else { 0 }
+            Assert-Fixture ($saved -match "(?m)^automatic=$expected\r?$") 'Finish or Skip saved the wrong mode.'
+            Start-Sleep -Milliseconds 250
+            $result["AfterWizard-$tag"] = Sample $p
+            Stop-Fixture $p $main
+            $p = Start-Fixture $language 0 -KeepConfig
+            $main = Main-Window $p
+            Assert-Fixture ([FixtureWindow]::Find('ClipboardSaver.Settings',$p.Id) -eq [IntPtr]::Zero) 'Wizard reopened on restart.'
+            [FixtureWindow]::Message($main,0x0111,105) | Out-Null
+            $options = Wait-For { [FixtureWindow]::Find('ClipboardSaver.Settings',$p.Id) } 'About page'
+            [FixtureWindow]::Message($options,0x0111,506) | Out-Null
+            $before = (Get-FileHash -LiteralPath $ini).Hash
+            [FixtureWindow]::Message($options,0x0111,740) | Out-Null
+            $wizard = Wait-For { $child = [FixtureWindow]::Find('ClipboardSaver.Settings',$p.Id); if ([FixtureWindow]::GetDlgItem($child,741) -ne [IntPtr]::Zero) { $child } } 'reopened wizard'
+            [FixtureWindow]::Message($wizard,0x0111,744) | Out-Null
+            Assert-Fixture ((Get-FileHash -LiteralPath $ini).Hash -eq $before) 'Repeating and skipping the wizard changed preferences.'
+            Stop-Fixture $p $main
+        }
+        $result.Status = 'PASS'
+        $result | ConvertTo-Json -Depth 5 | Tee-Object -FilePath $Report
+        return
+    }
     if ($DwmProfile) {
         $p=Start-Fixture 1 2
         $main=Main-Window $p
@@ -621,7 +730,7 @@ try {
     [FixtureWindow]::Message($tray,0x0100,0x24) | Out-Null
     1..2 | ForEach-Object { [FixtureWindow]::Message($tray,0x0100,0x28) | Out-Null }
     [FixtureWindow]::Message($tray,0x0100,0x0D) | Out-Null
-    Wait-For { (Get-Content -LiteralPath $ini -Raw) -match '(?m)^automatic=1\r?$' } 'mode toggle from tray' | Out-Null
+    Wait-For { (Read-FixtureConfig) -match '(?m)^automatic=1\r?$' } 'mode toggle from tray' | Out-Null
     [FixtureWindow]::Message($main,0x8015,0,0x0205) | Out-Null
     $tray = Wait-For { [FixtureWindow]::Find('ClipboardSaver.TrayMenu',$p.Id) } 'automatic tray menu'
     [FixtureWindow]::Message($tray,0x0100,0x1B) | Out-Null

@@ -51,7 +51,7 @@ void verifyStop(std::stop_token stop,ULONGLONG deadline) {
     if (stop.stop_requested()) throw Failure{UpdateStatus::Cancelled};
     if (GetTickCount64()>=deadline) throw Failure{UpdateStatus::NetworkError,ERROR_TIMEOUT};
 }
-std::vector<BYTE> get(std::wstring url,bool metadata,size_t limit,std::stop_token stop) {
+std::vector<BYTE> get(std::wstring url,bool metadata,size_t limit,std::stop_token stop,std::atomic_uint* progress=nullptr) {
     if (stop.stop_requested()) throw Failure{UpdateStatus::Cancelled};
     const auto deadline=GetTickCount64()+(metadata?15000:35000);
     Http session(WinHttpOpen(L"ClipboardSaver/" CS_WIDE_VERSION,WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
@@ -109,6 +109,7 @@ std::vector<BYTE> get(std::wstring url,bool metadata,size_t limit,std::stop_toke
             if (!copied) break;
             if (copied>limit-result.size()) throw Failure{UpdateStatus::Invalid};
             result.insert(result.end(),chunk.begin(),chunk.begin()+copied);
+            if (progress) progress->store(static_cast<unsigned>(result.size()*100ull/limit),std::memory_order_relaxed);
         }
         return result;
     }
@@ -154,6 +155,46 @@ fs::path downloads() {
     if (FAILED(SHGetKnownFolderPath(FOLDERID_Downloads,0,nullptr,&path))) throw Failure{UpdateStatus::Storage};
     auto release=std::unique_ptr<wchar_t,decltype(&CoTaskMemFree)>(path,CoTaskMemFree);
     return fs::path(path)/L"ClipboardSaver";
+}
+const ReleaseAsset& official(const UpdateReport& report,std::wstring_view installed) {
+    if (!report.release.asset || !newerVersion(report.release.tag,installed) || !*CS_UPDATE_REPOSITORY)
+        throw Failure{UpdateStatus::NoAsset};
+    const auto& asset=*report.release.asset;
+    if ((asset.name!=L"ClipboardSaver-Portable-x64.zip" && asset.name!=L"ClipboardSaver-Setup-x64.exe") ||
+        asset.url!=L"https://github.com/"+std::wstring(CS_UPDATE_REPOSITORY)+L"/releases/download/"+
+            report.release.tag+L"/"+asset.name || !asset.bytes || asset.bytes>maxAsset || !safeHex(asset.digest))
+        throw Failure{UpdateStatus::Invalid};
+    return asset;
+}
+std::shared_ptr<Handle> verifyPackage(const fs::path& path,const ReleaseAsset& asset,std::stop_token stop) {
+    auto file=std::make_shared<Handle>(CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,
+        OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_SEQUENTIAL_SCAN,nullptr));
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!*file || !GetFileInformationByHandle(file->value,&info) ||
+        info.dwFileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY))
+        throw Failure{UpdateStatus::Storage,GetLastError()};
+    if (info.nFileSizeHigh || info.nFileSizeLow!=asset.bytes) throw Failure{UpdateStatus::Checksum};
+    std::vector<BYTE> bytes(static_cast<size_t>(asset.bytes));
+    for (size_t offset=0;offset<bytes.size();) {
+        if (stop.stop_requested()) throw Failure{UpdateStatus::Cancelled};
+        const auto block=static_cast<DWORD>(std::min<size_t>(bytes.size()-offset,65536));
+        DWORD read{};
+        if (!ReadFile(file->value,bytes.data()+offset,block,&read,nullptr) || read!=block)
+            throw Failure{UpdateStatus::Storage,GetLastError()};
+        offset+=read;
+    }
+    const bool zip=asset.name.ends_with(L".zip");
+    if (!checkDigest(bytes,asset.digest)) throw Failure{UpdateStatus::Checksum};
+    if (!supportedPackage(bytes,zip)) throw Failure{UpdateStatus::Invalid};
+    if (!zip && !verifySigner(path)) throw Failure{UpdateStatus::Signature};
+    const auto ads=path.native()+L":Zone.Identifier";
+    Handle zone(CreateFileW(ads.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+    char flag[128]{};
+    DWORD size{};
+    if (!zone || !ReadFile(zone.value,flag,sizeof flag,&size,nullptr) ||
+        std::string_view(flag,size).find("[ZoneTransfer]\r\nZoneId=3\r\n")==std::string_view::npos)
+        throw Failure{UpdateStatus::Invalid};
+    return file;
 }
 }
 
@@ -231,18 +272,32 @@ UpdateReport fetchUpdate(bool portable,std::stop_token stop,std::wstring_view in
     return report;
 }
 UpdateReport fetchAsset(UpdateReport report,std::stop_token stop,
-                        std::wstring_view installedVersion,const fs::path& folder) {
+                        std::wstring_view installedVersion,const fs::path& folder,bool fresh,std::atomic_uint* progress) {
     fs::path temp;
     try {
-        if (!report.release.asset || !newerVersion(report.release.tag,installedVersion)) throw Failure{UpdateStatus::NoAsset};
-        const auto& asset=*report.release.asset;
-        auto bytes=get(asset.url,false,static_cast<size_t>(asset.bytes),stop);
-        if (bytes.size()!=asset.bytes || !checkDigest(bytes,asset.digest)) throw Failure{UpdateStatus::Checksum};
-        const bool zip=asset.name.ends_with(L".zip");
-        if (!supportedPackage(bytes,zip)) throw Failure{UpdateStatus::Invalid};
         if (stop.stop_requested()) throw Failure{UpdateStatus::Cancelled};
+        const auto& asset=official(report,installedVersion);
+        const bool zip=asset.name.ends_with(L".zip");
         const auto dir=folder.empty()?downloads():folder;
         ensureLocalDirectory(dir);
+        const auto prefix=L"ClipboardSaver-"+report.release.tag;
+        const auto suffix=zip?L"-Portable-x64.zip":L"-Setup-x64.exe";
+        auto final=dir/(prefix+suffix);
+        if (!fresh && GetFileAttributesW(final.c_str())!=INVALID_FILE_ATTRIBUTES) {
+            report.file=final;
+            try {
+                verifyPackage(final,asset,stop);
+                report.status=UpdateStatus::ReusePackage;
+            } catch (const Failure& error) {
+                if (error.state==UpdateStatus::Cancelled) throw;
+                report.status=UpdateStatus::RedownloadPackage;
+            }
+            return report;
+        }
+        auto bytes=get(asset.url,false,static_cast<size_t>(asset.bytes),stop,progress);
+        if (bytes.size()!=asset.bytes || !checkDigest(bytes,asset.digest)) throw Failure{UpdateStatus::Checksum};
+        if (!supportedPackage(bytes,zip)) throw Failure{UpdateStatus::Invalid};
+        if (stop.stop_requested()) throw Failure{UpdateStatus::Cancelled};
         GUID unique{};
         if (FAILED(CoCreateGuid(&unique))) throw Failure{UpdateStatus::Storage};
         wchar_t id[40]{};
@@ -264,9 +319,15 @@ UpdateReport fetchAsset(UpdateReport report,std::stop_token stop,
                 throw Failure{UpdateStatus::Storage,GetLastError()};
         }
         if (stop.stop_requested()) throw Failure{UpdateStatus::Cancelled};
-        const auto final=dir/(L"ClipboardSaver-"+report.release.tag+(zip?L"-Portable-x64.zip":L"-Setup-x64.exe"));
-        if (!MoveFileExW(temp.c_str(),final.c_str(),MOVEFILE_WRITE_THROUGH))
-            throw Failure{UpdateStatus::Storage,GetLastError()};
+        if (fresh || GetFileAttributesW(final.c_str())!=INVALID_FILE_ATTRIBUTES)
+            final=dir/(prefix+L"-"+id+suffix);
+        if (!MoveFileExW(temp.c_str(),final.c_str(),MOVEFILE_WRITE_THROUGH)) {
+            const auto error=GetLastError();
+            if (error!=ERROR_ALREADY_EXISTS && error!=ERROR_FILE_EXISTS) throw Failure{UpdateStatus::Storage,error};
+            final=dir/(prefix+L"-"+id+suffix);
+            if (!MoveFileExW(temp.c_str(),final.c_str(),MOVEFILE_WRITE_THROUGH))
+                throw Failure{UpdateStatus::Storage,GetLastError()};
+        }
         temp.clear();
         report.file=final;
         report.status=UpdateStatus::Downloaded;
@@ -276,6 +337,26 @@ UpdateReport fetchAsset(UpdateReport report,std::stop_token stop,
         journalEvent(LogLevel::Warn,"Updates","Package download did not complete",error.code);
     } catch (...) { report.status=UpdateStatus::Storage; }
     if (!temp.empty()) DeleteFileW(temp.c_str());
+    return report;
+}
+UpdateReport verifyDownloaded(UpdateReport report,std::stop_token stop,const fs::path& folder,
+                              std::wstring_view installedVersion) {
+    try {
+        if (stop.stop_requested()) throw Failure{UpdateStatus::Cancelled};
+        const auto& asset=official(report,installedVersion);
+        const auto dir=(folder.empty()?downloads():folder).lexically_normal();
+        ensureLocalDirectory(dir);
+        const auto filename=report.file.filename().native();
+        if (report.file.parent_path().lexically_normal()!=dir ||
+            !filename.starts_with(L"ClipboardSaver-"+report.release.tag+L"-") ||
+            !filename.ends_with(asset.name.ends_with(L".zip")?L"Portable-x64.zip":L"Setup-x64.exe"))
+            throw Failure{UpdateStatus::Invalid};
+        report.verifiedFile=verifyPackage(report.file,asset,stop);
+        report.status=UpdateStatus::OpenPackage;
+    } catch (const Failure& error) {
+        report.status=error.state;
+        journalEvent(LogLevel::Warn,"Updates","Package revalidation failed",error.code);
+    } catch (...) { report.status=UpdateStatus::Storage; }
     return report;
 }
 }

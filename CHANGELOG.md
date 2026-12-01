@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.0
+
+- Capture clipboard snapshots separately from file export so an item already acquired survives subsequent copies. Retry temporarily unavailable data, honor Windows privacy markers and bound the save queue.
+- Configure shortcuts, automatic export and appearance in the first-run setup. New profiles use the system theme and start with notifications off.
+- Keep existing configuration on installer upgrades. Add opt-in `/AUTOSTART=1` for silent first installs.
+- Reuse verified update packages or download a separate copy. Revalidate the package before an explicit installer launch or opening the portable ZIP.
+
 ## 1.2.3
 
 - Paste the same clipboard-history item repeatedly. The original window receives the standard paste shortcut at its current input focus.

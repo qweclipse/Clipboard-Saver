@@ -197,9 +197,8 @@ bool App::applied(const Settings& value,std::wstring& error) {
         swallowed = false;
     }
     if (newHook) hook = newHook;
-    ++generation;
-    worker->clear(Worker::Auto);
-    observed = GetClipboardSequenceNumber();
+    if (autoCapture) autoCapture->cancel();
+    observed=clipboardMoment();
     if (old.automatic != value.automatic) paused = false;
     settings = value;
     cancelChoice();
@@ -243,7 +242,7 @@ bool App::applied(const Settings& value,std::wstring& error) {
     updateTheme();
     trimCache();
     updateTray(false);
-    setStatus({});
+    setStatus(settings.automatic && !settings.images && !settings.text?tr(S::AutoNoFormats):L"");
     return true;
 }
 void App::changeMode(bool automatic) {
@@ -261,9 +260,8 @@ void App::togglePause() {
     paused = !paused;
     if (paused) journalEvent(LogLevel::Info, "Application", "Automatic saves paused");
     else journalEvent(LogLevel::Info, "Application", "Automatic saves resumed");
-    ++generation;
-    worker->clear(Worker::Auto);
-    observed = GetClipboardSequenceNumber();
+    if (autoCapture) autoCapture->cancel();
+    observed=clipboardMoment();
     updateTray(false);
     setStatus(paused ? tr(S::AutoPaused) : tr(S::AutoResumed));
 }
@@ -335,7 +333,7 @@ void App::initialize() {
                           SystemSettings);
     ShowWindow(system, SW_HIDE);
     readFavorites();
-    observed = GetClipboardSequenceNumber();
+    observed=clipboardMoment();
 #ifndef CS_UI_FIXTURE
     if (!AddClipboardFormatListener(window)) {
         journalEvent(LogLevel::Warn, "Clipboard", "Registering clipboard events failed", GetLastError());
@@ -374,7 +372,7 @@ void App::teardown() {
     closePreview();
     closeTrayMenu();
     stopUpdates();
-    ++generation;
+    autoCapture.reset();
 #ifndef CS_UI_FIXTURE
     RemoveClipboardFormatListener(window);
 #endif
@@ -484,7 +482,7 @@ std::wstring App::diagnosticInfo() const {
 }
 bool App::copyDiagnostics(HWND owner) {
     if (!copyDiagnosticText(owner, diagnosticInfo())) return false;
-    observed = GetClipboardSequenceNumber();
+    observed=clipboardMoment();
     journalEvent(LogLevel::Info, "Diagnostics", "Technical summary copied with clipboard exclusion markers");
     return true;
 }
@@ -613,6 +611,20 @@ void App::openSettings() {
     menuOpen = true;
     settingsWindow = createSettings(window, *this);
     menuOpen = false;
+}
+void App::openSetup() {
+    if (settingsWindow) return;
+    menuOpen=true;
+    settingsWindow=createSettings(window,*this,true);
+    menuOpen=false;
+}
+void App::skipSetup() {
+    if (settings.setupComplete) return;
+    auto value=settings;
+    value.setupComplete=true;
+    value.save(config);
+    settings.setupComplete=true;
+    settings.schema=Settings::currentSchema;
 }
 
 void App::runCommand(int id) {
@@ -822,7 +834,12 @@ LRESULT App::dispatch(UINT message, WPARAM w, LPARAM l) {
         if (w==2) return fixtureMenus;
         if (w==3) return pendingClick.empty()?0:1;
         if (w==4) return static_cast<LRESULT>(favorites.size());
-        if (w==5) { saveCurrent(true,UINT_MAX); return 0; }
+        if (w==5) {
+            Stamp stamp;
+            GetLocalTime(&stamp.time);
+            worker->saveAuto(settings,std::move(stamp),Payload{Kind::Text,L"Automatic synthetic export",{},false});
+            return 0;
+        }
     }
     if (message==WM_APP+115) {
         const auto original=settings;
@@ -1043,7 +1060,7 @@ LRESULT App::dispatch(UINT message, WPARAM w, LPARAM l) {
         historyDirty = true;
         if (IsWindowVisible(window) && GetForegroundWindow() == window) SetTimer(window, historyTimer, 160, nullptr);
         return 0;
-    case WM_CLIPBOARDUPDATE: clipboardEvent(GetClipboardSequenceNumber()); return 0;
+    case WM_CLIPBOARDUPDATE: clipboardEvent(clipboardMoment()); return 0;
     case WM_TIMER:
         KillTimer(window, w);
         if (w == historyTimer) refreshHistory();
@@ -1099,21 +1116,23 @@ LRESULT App::dispatch(UINT message, WPARAM w, LPARAM l) {
         return 0;
     case WM_HOTKEY:
         if (recordingShortcut || (settingsWindow && GetForegroundWindow()==settingsWindow)) return 0;
-        if (w == 10 + OpenKey) show(true);
-        if (w == 10 + QuickKey) saveCurrent(false, GetClipboardSequenceNumber());
+        if (w == 10 + OpenKey) { if (!settings.setupComplete) openSetup(); else show(true); }
+        if (w==10+QuickKey) saveCurrent(GetClipboardSequenceNumber());
         if (w == 10 + PauseKey) togglePause();
         return 0;
     case compactAction:
         if (w) journalEvent(LogLevel::Warn,"Hotkey","Windows did not accept the Win+V neutral key pair");
         else if (!recordingShortcut) show(true);
         return 0;
-    case openExisting: show(false); return 0;
+    case openExisting: if (!settings.setupComplete) openSetup(); else show(false); return 0;
+    case setupAction: openSetup(); return 0;
     case settingsGone:
         settingsWindow = nullptr;
         if (compact && settings.dismissOnBlur && GetForegroundWindow() != window && !popupForeground(GetForegroundWindow())) hide();
         return 0;
     case trayMessage:
-        if (LOWORD(l) == NIN_SELECT || LOWORD(l) == NIN_KEYSELECT || LOWORD(l) == WM_LBUTTONUP) show(false);
+        if (LOWORD(l) == NIN_SELECT || LOWORD(l) == NIN_KEYSELECT || LOWORD(l) == WM_LBUTTONUP)
+            PostMessageW(window,openExisting,0,0);
         if (LOWORD(l) == WM_CONTEXTMENU || LOWORD(l) == WM_RBUTTONUP) trayContext();
         return 0;
     case WM_CLOSE:
@@ -1144,7 +1163,8 @@ int App::run(bool startup) {
     if (!created) { BufferedPaintUnInit(); return 1; }
     SetWindowPos(window,nullptr,0,0,MulDiv(settings.mainWidth,dpi,96),MulDiv(settings.mainHeight,dpi,96),
                  SWP_NOMOVE|SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOCOPYBITS);
-    if (!(settings.startTray && trayAdded)) show(false);
+    if (!settings.setupComplete && !startup) openSetup();
+    else if (!(trayAdded && (settings.startTray || !settings.setupComplete))) show(false);
     if (startup && background()) setStatus({});
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {

@@ -4,6 +4,8 @@ Extract the entire ZIP to a writable local folder and run ClipboardSaver.exe.
 ClipboardSaver.ini enables portable settings. Keep this file next to the EXE.
 If the folder is read-only, the application uses the user's local data folder.
 The export folder can be changed independently in Settings.
+Choose your shortcut and export mode at first launch. To run setup again,
+open Settings and select About.
 
 For an update, exit from the tray, back up the portable folder, verify the
 download's SHA-256 and extract it separately. Replace ClipboardSaver.exe and
