@@ -18,8 +18,14 @@ enum Id {
     PreviewMaster=600, HoverImages, HoverText, PreviewDelay, PreviewClose, PreviewSize, PreviewFade,
     SmoothScroll, ScrollSpeed, ScrollDuration, UpdateInfo, UpdateCheck, UpdateDownload, UpdatePage, UpdateCancel, MainChoice, CompactChoice, RememberSize, LockSize, CompactAnchor, ResetGeometry,
     SettingsBar=670, KeyReset=680, KeyOff=690, KeyStatus=700, NameDate=710, NameTime, NameMillis, NameType, NameNumber, NameDefault, NameSample, NameSuggestions,
-    WizardAgain=740, WizardPreset, WizardKey, WizardShortcut, WizardSkip, UpdateInstall, UpdateFolder
+    WizardAgain=740, WizardShortcut=743, WizardSkip, UpdateInstall, UpdateFolder,
+    PresetRegular=750, PresetScreens, PresetCustom, ShortcutStandard, ShortcutReplace, ShortcutAlternate,
+    ShortcutCustom, SaveManual, SaveAutomatic, WizardEditKey, WizardWarning
 };
+constexpr int wizardWidth=1048, wizardHeight=740, wizardHeader=68, wizardBottom=675;
+enum WizardSurface : UINT_PTR { WizardPanel=1, WizardBackdrop, WizardAlert };
+constexpr S presetDescriptions[]{S::SetupRegularDetail,S::SetupScreensDetail,S::SetupCustomDetail};
+constexpr Glyph presetIcons[]{Glyph::Clipboard,Glyph::Image,Glyph::Settings};
 struct Field {
     HWND window;
     int page,x,y,w,h;
@@ -50,7 +56,7 @@ class Options {
     UINT dpi = 96;
     int scroll = 0, selectedPage = 0, header = 58;
     UINT fontDpi{};
-    HFONT font{}, heading{};
+    HFONT font{}, heading{}, wizardTitle{}, wizardButtonFont{};
     HBRUSH paper{},backdrop{},recordBrush{};
     COLORREF recordColor{};
     int tabWidths[9]{};
@@ -101,6 +107,9 @@ class Options {
 
     void build();
     void buildWizard();
+    void wizardChoice(int id, S text, int x, int y, int width, int height, bool first=false);
+    void selectWizardChoice(int first,int last,int selected);
+    int selectedWizardChoice(int first,int last) const;
     void syncWizard();
     void setWizardPreset(int preset);
     void finishWizard(bool skip);
@@ -114,6 +123,9 @@ class Options {
     void endRecord();
     bool input(const MSG& msg);
     void paintPage(HDC dc);
+    void paintWizardHotkey(const DRAWITEMSTRUCT&);
+    COLORREF wizardAlertColor() const;
+    COLORREF wizardAlertBackground() const;
     void memoryStats();
     Settings values();
     void browse(bool logs = false);
@@ -132,6 +144,7 @@ class Options {
     static LRESULT CALLBACK suggestionProc(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
     static LRESULT CALLBACK capture(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     static LRESULT CALLBACK paintCheckbox(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
+    static LRESULT CALLBACK paintWizardLabel(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     HWND add(int page, int id, const wchar_t* cls, const wchar_t* label, DWORD style, int x, int y, int w, int h);
     void label(int page, const wchar_t* text, int x, int y, int w = 330, int h = 20);
     void checkbox(int page, int id, const wchar_t* text, int x, int y, int w = 378);
@@ -143,6 +156,8 @@ public:
     ~Options() {
         if (font) DeleteObject(font);
         if (heading) DeleteObject(heading);
+        if (wizardTitle) DeleteObject(wizardTitle);
+        if (wizardButtonFont) DeleteObject(wizardButtonFont);
         if (paper) DeleteObject(paper);
         if (backdrop) DeleteObject(backdrop);
         if (recordBrush) DeleteObject(recordBrush);
@@ -376,81 +391,122 @@ void Options::build() {
     fill();
 }
 
+void Options::wizardChoice(int id,S text,int x,int y,int width,int height,bool first) {
+    auto child=add(0,id,WC_BUTTONW,tr(text),BS_AUTORADIOBUTTON|(first?WS_GROUP|WS_TABSTOP:0),
+                   x,y,width,height);
+    SetWindowSubclass(child,paintCheckbox,1,reinterpret_cast<DWORD_PTR>(this));
+}
+void Options::selectWizardChoice(int first,int last,int selected) {
+    CheckRadioButton(window,first,last,selected);
+    for (int id=first;id<=last;++id) InvalidateRect(GetDlgItem(window,id),nullptr,FALSE);
+}
+int Options::selectedWizardChoice(int first,int last) const {
+    for (int id=first;id<=last;++id) if (IsDlgButtonChecked(window,id)==BST_CHECKED) return id;
+    return first;
+}
 void Options::buildWizard() {
     track=control(window,WC_SCROLLBARW,L"",SBS_VERT|WS_TABSTOP,SettingsBar);
     styleScrollbar(track,colors);
-    group(0,S::SetupPreset,16,60,433,87);
-    combo(0,WizardPreset,31,103,403,{tr(S::SetupRegular),tr(S::SetupScreens),tr(S::SetupCustom)});
+    const auto wizardLabel=[&](int id,const wchar_t* text,int x,int y,int w,int h,WizardSurface surface) {
+        auto child=add(0,id,WC_STATICW,text,SS_LEFT,x,y,w,h);
+        SetWindowSubclass(child,paintWizardLabel,surface,reinterpret_cast<DWORD_PTR>(this));
+    };
+    const auto title=[&](S text,int x,int y,int w,WizardSurface surface=WizardPanel) {
+        wizardLabel(-2,tr(text),x,y,w,21,surface);
+    };
+    const auto caption=[&](S text,int x,int y,int w,int h=21,WizardSurface surface=WizardPanel) {
+        wizardLabel(-3,tr(text),x,y,w,h,surface);
+    };
 
-    group(0,S::SetupKeys,16,160,433,132);
-    combo(0,WizardKey,31,199,403,{L"Ctrl+Shift+V",L"Win+V",L"Win+Shift+V",tr(S::SetupOwnKey)});
-    auto captureField=add(0,KeyOpen,WC_EDITW,L"",WS_BORDER|WS_TABSTOP|ES_READONLY|ES_CENTER,31,235,235,29);
+    title(S::SetupPreset,38,76,634,WizardBackdrop);
+    caption(S::SetupPresetDetail,38,98,634,21,WizardBackdrop);
+    wizardChoice(PresetRegular,S::SetupRegular,38,123,211,69,true);
+    wizardChoice(PresetScreens,S::SetupScreens,260,123,208,69);
+    wizardChoice(PresetCustom,S::SetupCustom,479,123,208,69);
+
+    groups.push_back({0,{38,206,687,370}});
+    title(S::SetupKeys,54,213,615);
+    caption(S::SetupKeysDetail,54,236,615);
+    wizardChoice(ShortcutStandard,S::SetupStandardKey,56,255,612,24,true);
+    wizardChoice(ShortcutReplace,S::SetupReplaceKey,56,279,612,24);
+    wizardChoice(ShortcutAlternate,S::SetupAlternateKey,56,303,612,24);
+    wizardChoice(ShortcutCustom,S::SetupOwnKey,56,327,162,28);
+    auto captureField=add(0,KeyOpen,WC_EDITW,L"",WS_GROUP|WS_TABSTOP|ES_READONLY|ES_AUTOHSCROLL,222,332,174,19);
     SetWindowSubclass(captureField,capture,1,reinterpret_cast<DWORD_PTR>(this));
-    add(0,KeyStatus,WC_STATICW,L"",SS_LEFT,31,267,403,21);
+    add(0,WizardEditKey,WC_BUTTONW,tr(S::SetupEditKey),WS_TABSTOP|BS_OWNERDRAW,401,326,37,30);
+    wizardLabel(KeyStatus,L"",56,355,612,14,WizardPanel);
 
-    group(0,S::Saving,16,305,433,223);
-    combo(0,Mode,31,343,403,{tr(S::ManualSave),tr(S::AutomaticSave)});
-    checkbox(0,AutoImages,tr(S::PngImage),31,380,184);
-    checkbox(0,AutoText,tr(S::Utf8Text),222,380,208);
-    label(0,tr(S::TextWarning),31,413,403,54);
-    label(0,tr(S::BaseFolder),31,469,403);
-    add(0,Folder,WC_EDITW,draft.folder.c_str(),WS_BORDER|WS_TABSTOP|ES_AUTOHSCROLL,31,489,310,27);
-    add(0,Browse,WC_BUTTONW,tr(S::Browse),WS_TABSTOP|BS_OWNERDRAW,349,488,85,29);
+    groups.push_back({0,{38,382,687,562}});
+    title(S::SetupSaving,54,389,615);
+    caption(S::SetupSavingDetail,54,412,615);
+    wizardChoice(SaveManual,S::SetupManual,56,432,612,25,true);
+    wizardChoice(SaveAutomatic,S::SetupAutomatic,56,457,612,25);
+    auto imageChoice=add(0,AutoImages,WC_BUTTONW,tr(S::SetupImages),WS_GROUP|WS_TABSTOP|BS_AUTOCHECKBOX,90,484,176,24);
+    SetWindowSubclass(imageChoice,paintCheckbox,1,reinterpret_cast<DWORD_PTR>(this));
+    checkbox(0,AutoText,tr(S::SetupText),90,510,176);
+    wizardLabel(WizardWarning,tr(S::TextWarning),337,487,324,68,WizardAlert);
 
-    group(0,S::General,16,541,433,127);
-    checkbox(0,Autorun,tr(S::Autorun),31,578,403);
-    checkbox(0,Notice,tr(S::Notifications),31,608,236);
-    combo(0,Theme,31,637,403,{tr(S::SystemTheme),tr(S::LightTheme),tr(S::DarkTheme)});
+    title(S::SetupFolder,49,572,625,WizardBackdrop);
+    add(0,Folder,WC_EDITW,draft.folder.c_str(),WS_TABSTOP|ES_AUTOHSCROLL,85,600,548,20);
+    add(0,Browse,WC_BUTTONW,tr(S::Browse),WS_TABSTOP|BS_OWNERDRAW,648,594,36,31);
+    checkbox(0,Autorun,tr(S::Autorun),38,644,222);
+    checkbox(0,Notice,tr(S::Notifications),270,644,220);
+    wizardLabel(0,tr(S::SetupTheme),501,649,125,20,WizardBackdrop);
+    combo(0,Theme,630,643,176,{tr(S::SystemTheme),tr(S::LightTheme),tr(S::DarkTheme)});
 
-    group(0,S::SetupGuide,465,60,271,417);
-    add(0,-2,WC_STATICW,tr(S::SetupKeys),SS_LEFT,514,116,204,24);
-    add(0,WizardShortcut,WC_STATICW,L"",SS_LEFT,514,146,204,47);
-    add(0,-2,WC_STATICW,tr(S::CopyPaste),SS_LEFT,514,204,204,24);
-    label(0,tr(S::SetupPaste),514,234,204,53);
-    add(0,-2,WC_STATICW,tr(S::Save),SS_LEFT,514,292,204,24);
-    label(0,tr(S::SetupSave),514,322,204,53);
-    add(0,-2,WC_STATICW,tr(S::SetupPreviewTitle),SS_LEFT,514,380,204,24);
-    label(0,tr(S::SetupPreview),514,410,204,57);
+    groups.push_back({0,{703,81,1015,451}});
+    title(S::SetupGuide,719,92,281);
+    title(S::SetupGuideOpen,782,130,219);
+    add(0,WizardShortcut,WC_STATICW,L"",SS_OWNERDRAW,782,151,222,43);
+    title(S::SetupGuidePaste,782,205,219);
+    caption(S::SetupPaste,782,227,219,47);
+    title(S::Save,782,280,219);
+    caption(S::SetupSave,782,302,219,47);
+    title(S::SetupPreviewTitle,782,355,219);
+    caption(S::SetupPreview,782,377,219,61);
     control(window,WC_BUTTONW,tr(S::SetupStart),WS_TABSTOP|BS_OWNERDRAW,Confirm);
     control(window,WC_BUTTONW,tr(S::SetupSkip),WS_TABSTOP|BS_OWNERDRAW,WizardSkip);
-    SendDlgItemMessageW(window,WizardPreset,CB_SETCURSEL,
-        !draft.automatic && draft.previews && draft.smoothScroll && draft.compactChoice==PasteItem?0:
-        draft.automatic && draft.images && !draft.text && draft.previews?1:2,0);
+
+    selectWizardChoice(PresetRegular,PresetCustom,
+        !draft.automatic && draft.previews && draft.smoothScroll && draft.compactChoice==PasteItem?PresetRegular:
+        draft.automatic && draft.images && !draft.text && draft.previews?PresetScreens:PresetCustom);
     const auto key=draft.keys[OpenKey];
-    SendDlgItemMessageW(window,WizardKey,CB_SETCURSEL,draft.replaceWinV?1:
-        key==Key{MOD_CONTROL|MOD_SHIFT,'V'}?0:key==Key{MOD_WIN|MOD_SHIFT,'V'}?2:3,0);
-    SendDlgItemMessageW(window,Mode,CB_SETCURSEL,draft.automatic,0);
+    selectWizardChoice(ShortcutStandard,ShortcutCustom,draft.replaceWinV?ShortcutReplace:
+        key==Key{MOD_CONTROL|MOD_SHIFT,'V'}?ShortcutStandard:
+        key==Key{MOD_WIN|MOD_SHIFT,'V'}?ShortcutAlternate:ShortcutCustom);
+    selectWizardChoice(SaveManual,SaveAutomatic,draft.automatic?SaveAutomatic:SaveManual);
     SendDlgItemMessageW(window,Theme,CB_SETCURSEL,draft.theme,0);
     for (const auto [id,value]:{std::pair{Autorun,draft.autorun},std::pair{Notice,draft.notice},
          std::pair{AutoImages,draft.images},std::pair{AutoText,draft.text}})
-        SendDlgItemMessageW(window,id,BM_SETCHECK,value?BST_CHECKED:BST_UNCHECKED,0);
+        CheckDlgButton(window,id,value?BST_CHECKED:BST_UNCHECKED);
     syncWizard();
 }
 void Options::syncWizard() {
-    const int selected=static_cast<int>(SendDlgItemMessageW(window,WizardKey,CB_GETCURSEL,0,0));
-    const auto text=selected==0?L"Ctrl+Shift+V":selected==1?L"Win+V":
-        selected==2?L"Win+Shift+V":keyLabel(draft.keys[OpenKey]);
+    const int selected=selectedWizardChoice(ShortcutStandard,ShortcutCustom);
+    const auto text=selected==ShortcutStandard?L"Ctrl+Shift+V":selected==ShortcutReplace?L"Win+V":
+        selected==ShortcutAlternate?L"Win+Shift+V":keyLabel(draft.keys[OpenKey]);
     SetDlgItemTextW(window,WizardShortcut,text.c_str());
-    if (!recordField) SetDlgItemTextW(window,KeyOpen,text.c_str());
-    EnableWindow(GetDlgItem(window,KeyOpen),selected==3);
-    const bool autoEnabled=SendDlgItemMessageW(window,Mode,CB_GETCURSEL,0,0)==1;
+    InvalidateRect(GetDlgItem(window,WizardShortcut),nullptr,FALSE);
+    if (!recordField) SetDlgItemTextW(window,KeyOpen,keyLabel(draft.keys[OpenKey]).c_str());
+    EnableWindow(GetDlgItem(window,KeyOpen),selected==ShortcutCustom);
+    EnableWindow(GetDlgItem(window,WizardEditKey),selected==ShortcutCustom);
+    const bool automatic=IsDlgButtonChecked(window,SaveAutomatic)==BST_CHECKED;
     for (int id:{AutoImages,AutoText}) {
         auto child=GetDlgItem(window,id);
-        EnableWindow(child,autoEnabled);
+        EnableWindow(child,automatic);
         InvalidateRect(child,nullptr,FALSE);
     }
 }
 void Options::setWizardPreset(int preset) {
-    if (preset!=0 && preset!=1) return;
-    SendDlgItemMessageW(window,Mode,CB_SETCURSEL,preset,0);
-    SendDlgItemMessageW(window,AutoImages,BM_SETCHECK,BST_CHECKED,0);
-    SendDlgItemMessageW(window,AutoText,BM_SETCHECK,BST_UNCHECKED,0);
+    if (preset==PresetCustom) return;
+    selectWizardChoice(SaveManual,SaveAutomatic,preset==PresetRegular?SaveManual:SaveAutomatic);
+    CheckDlgButton(window,AutoImages,BST_CHECKED);
+    CheckDlgButton(window,AutoText,BST_UNCHECKED);
     draft.previews=true;
-    if (preset==0) {
+    if (preset==PresetRegular) {
         draft.compactChoice=PasteItem;
         draft.smoothScroll=true;
     }
-    syncWizard();
 }
 void Options::finishWizard(bool skip) {
     endRecord();
@@ -459,14 +515,14 @@ void Options::finishWizard(bool skip) {
         auto value=draft;
         const auto checked=[&](int id){return SendDlgItemMessageW(window,id,BM_GETCHECK,0,0)==BST_CHECKED;};
         const auto selected=[&](int id){return SendDlgItemMessageW(window,id,CB_GETCURSEL,0,0);};
-        value.automatic=selected(Mode)==1;
+        value.automatic=checked(SaveAutomatic);
         value.images=checked(AutoImages);
         value.text=checked(AutoText);
         if (value.automatic && !value.images && !value.text) throw Error(tr(S::AutoNoFormats));
-        const auto shortcut=selected(WizardKey);
-        value.replaceWinV=shortcut==1;
-        if (shortcut==0 || shortcut==1) value.keys[OpenKey]=Settings::defaults().keys[OpenKey];
-        else if (shortcut==2) value.keys[OpenKey]={MOD_WIN|MOD_SHIFT,'V'};
+        const auto shortcut=selectedWizardChoice(ShortcutStandard,ShortcutCustom);
+        value.replaceWinV=shortcut==ShortcutReplace;
+        if (shortcut==ShortcutStandard || shortcut==ShortcutReplace) value.keys[OpenKey]=Settings::defaults().keys[OpenKey];
+        else if (shortcut==ShortcutAlternate) value.keys[OpenKey]={MOD_WIN|MOD_SHIFT,'V'};
         value.folder=controlText(GetDlgItem(window,Folder));
         value.autorun=checked(Autorun);
         value.notice=checked(Notice);
@@ -494,7 +550,13 @@ void Options::layout() {
             if (font) DeleteObject(font);
             if (heading) DeleteObject(heading);
             font=uiFont(dpi);
-            heading=uiFont(dpi,true,11);
+            heading=uiFont(dpi,true,wizard?12:11);
+            if (wizard) {
+                if (wizardTitle) DeleteObject(wizardTitle);
+                if (wizardButtonFont) DeleteObject(wizardButtonFont);
+                wizardTitle=uiFont(dpi,true,22);
+                wizardButtonFont=uiFont(dpi,true);
+            }
             fontDpi=dpi;
         }
         for (HWND child=GetWindow(window,GW_CHILD);child;child=GetWindow(child,GW_HWNDNEXT))
@@ -520,19 +582,22 @@ void Options::layout() {
         place(id,x,y,w,31);
         x+=w+6;
     }
-    header=wizard?16:y+46;
+    header=wizard?wizardHeader:y+46;
     int bottom=0;
     for (const auto& group:groups)
         if (group.page==selectedPage) bottom=std::max(bottom,static_cast<int>(group.bounds.bottom));
-    const int maxScroll=std::max(0,bottom+header-58+63-height);
+    const int offset=wizard?0:header-58;
+    const int footer=wizard?58:52;
+    if (wizard) bottom=wizardBottom;
+    const int maxScroll=std::max(0,bottom+offset+(wizard?footer+2:63)-height);
     scroll=std::clamp(scroll,0,maxScroll);
-    const int page=std::max(1,height-header-53);
+    const int page=std::max(1,height-header-footer-1);
     batch.place(track,width,header,15,page,dpi,maxScroll>0);
-    auto scale=[&](int v){return MulDiv(v,width,752);};
+    auto scale=[&](int v){return MulDiv(v,width,wizard?wizardWidth-15:752);};
     for (auto& field:fields) {
-        const int fy=field.y+header-58-scroll;
+        const int fy=field.y+offset-scroll;
         const int actual=field.combo?29:field.h;
-        const bool shown=field.page==selectedPage && fy>=header && fy+actual<=height-54;
+        const bool shown=field.page==selectedPage && fy>=header && fy+actual<=height-footer-2;
         if (!shown) {
             if (field.placedDpi) batch.place(field.window,0,0,0,0,dpi,false);
             field.placedDpi=0;
@@ -546,8 +611,8 @@ void Options::layout() {
         }
     }
     if (wizard) {
-        place(Confirm,width-208,height-43,192,31);
-        place(WizardSkip,width-337,height-43,113,31);
+        place(Confirm,width-190,height-48,184,38);
+        place(WizardSkip,width-317,height-48,115,38);
     } else {
         place(Confirm,width-356,height-43,108,31);
         place(Apply,width-239,height-43,104,31);
@@ -959,6 +1024,13 @@ LRESULT CALLBACK Options::capture(HWND field,UINT msg,WPARAM w,LPARAM l,UINT_PTR
 }
 void Options::paletteChanged() {
     colors=Palette::resolve(wizard?draft.theme:app.settings.theme);
+    if (wizard && colors.back==RGB(26,29,36)) {
+        colors.back=RGB(18,24,32);
+        colors.paper=RGB(25,32,41);
+        colors.border=RGB(59,71,86);
+        colors.selected=RGB(24,50,76);
+        colors.hover=RGB(34,44,57);
+    }
     if (paper) DeleteObject(paper);
     if (backdrop) DeleteObject(backdrop);
     if (recordBrush) DeleteObject(recordBrush);
@@ -987,7 +1059,7 @@ void Options::paintButton(const DRAWITEMSTRUCT& item) {
     FillRect(dc, &r, inGroup ? paper : backdrop);
     auto brush = SelectObject(dc, GetStockObject(DC_BRUSH));
     auto pen = SelectObject(dc, GetStockObject(DC_PEN));
-    HGDIOBJ oldFont = SelectObject(dc, font);
+    HGDIOBJ oldFont = SelectObject(dc, wizard && primary?wizardButtonFont:font);
     if (helpButton) {
         int i = MulDiv(20,dpi,96);
         InflateRect(&r,-(r.right-r.left-i)/2,-(r.bottom-r.top-i)/2);
@@ -1001,15 +1073,18 @@ void Options::paintButton(const DRAWITEMSTRUCT& item) {
     std::optional<Glyph> glyph;
     if (helpButton) glyph=Glyph::Help;
     else if (id==Browse || id==LogBrowse || id==LogOpenFolder || id==AppFolder) glyph=Glyph::Folder;
-    else if (id==Confirm) glyph=Glyph::Save;
+    else if (id==Confirm) glyph=wizard?Glyph::Check:Glyph::Save;
     else if (id==UpdateCheck || id==UpdateDownload) glyph=Glyph::Download;
+    const bool iconOnly=wizard && (id==Browse || id==WizardEditKey);
+    if (id==WizardEditKey) putText(dc,L"✎",r,DT_CENTER|DT_SINGLELINE|DT_VCENTER,
+        item.itemState&ODS_DISABLED?colors.muted:foreground);
     if (glyph) {
         int size=MulDiv(15,dpi,96);
-        int x=helpButton?(r.left+r.right-size)/2:r.left+MulDiv(8,dpi,96);
+        int x=helpButton || iconOnly?(r.left+r.right-size)/2:r.left+MulDiv(wizard && primary?13:8,dpi,96);
         drawIcon(dc,*glyph,x,(r.top+r.bottom-size)/2,size,foreground);
-        if (!helpButton) r.left+=MulDiv(22,dpi,96);
+        if (!helpButton && !iconOnly) r.left+=MulDiv(wizard && primary?27:22,dpi,96);
     }
-    if (!helpButton) putText(dc,controlText(item.hwndItem),r,DT_CENTER|DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS,
+    if (!helpButton && !iconOnly) putText(dc,controlText(item.hwndItem),r,DT_CENTER|DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS,
         item.itemState & ODS_DISABLED ? colors.muted : foreground);
     if (item.itemState & ODS_FOCUS) {
         InflateRect(&r, -3, -3);
@@ -1053,6 +1128,22 @@ LRESULT CALLBACK Options::paintCombo(HWND child, UINT msg, WPARAM w, LPARAM l, U
     if (!GetComboBoxInfo(child,&info)) return result;
     HDC dc = msg == WM_PAINT ? GetDC(child) : reinterpret_cast<HDC>(w);
     if (!dc) return result;
+    if (self.wizard) {
+        const auto dp=[&](int n){return MulDiv(n,self.dpi,96);};
+        RECT bounds{};
+        GetClientRect(child,&bounds);
+        bounds.bottom=info.rcButton.bottom+dp(2);
+        cs::fill(dc,bounds,self.colors.back);
+        rounded(dc,bounds,dp(10),self.colors.paper,GetFocus()==child?self.colors.accent:self.colors.border);
+        drawIcon(dc,Glyph::Open,dp(8),(bounds.bottom-dp(15))/2,dp(15),self.colors.muted);
+        drawIcon(dc,Glyph::Down,bounds.right-dp(22),(bounds.bottom-dp(14))/2,dp(14),self.colors.muted);
+        const auto previous=SelectObject(dc,self.font);
+        putText(dc,controlText(child),{dp(31),0,bounds.right-dp(24),bounds.bottom},
+                DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS,self.colors.ink);
+        SelectObject(dc,previous);
+        if (msg==WM_PAINT) ReleaseDC(child,dc);
+        return result;
+    }
     auto arrow = info.rcButton;
     cs::fill(dc,arrow,self.colors.paper);
     const int size = MulDiv(14,self.dpi,96);
@@ -1070,41 +1161,136 @@ LRESULT CALLBACK Options::paintCombo(HWND child, UINT msg, WPARAM w, LPARAM l, U
     return result;
 }
 LRESULT CALLBACK Options::paintCheckbox(HWND child, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR data) {
-    if (msg != WM_PAINT && msg != WM_PRINTCLIENT) return DefSubclassProc(child, msg, w, l);
     auto& self = *reinterpret_cast<Options*>(data);
+    if (self.wizard && (msg==WM_MOUSEMOVE || msg==WM_MOUSELEAVE)) {
+        TRACKMOUSEEVENT track{sizeof track,TME_LEAVE,child,0};
+        if (msg==WM_MOUSEMOVE) TrackMouseEvent(&track);
+        InvalidateRect(child,nullptr,FALSE);
+    }
+    if (msg != WM_PAINT && msg != WM_PRINTCLIENT) return DefSubclassProc(child, msg, w, l);
     PAINTSTRUCT paint{};
     auto dc = msg == WM_PAINT ? BeginPaint(child, &paint) : reinterpret_cast<HDC>(w);
     RECT bounds{};
     GetClientRect(child, &bounds);
     const auto scale = [&self](int value) { return MulDiv(value, self.dpi, 96); };
-    FillRect(dc, &bounds, self.paper);
+    const int id=GetDlgCtrlID(child);
+    const bool preset=id>=PresetRegular && id<=PresetCustom;
+    const bool radio=preset || (id>=ShortcutStandard && id<=SaveAutomatic);
+    const auto background=self.wizard && (preset || id==Autorun || id==Notice)?self.colors.back:self.colors.paper;
+    cs::fill(dc,bounds,background);
     const bool enabled=IsWindowEnabled(child)!=FALSE;
     bool checked=enabled && SendMessageW(child,BM_GETCHECK,0,0)==BST_CHECKED;
     auto oldBrush = SelectObject(dc, GetStockObject(DC_BRUSH));
     auto oldPen = SelectObject(dc, GetStockObject(DC_PEN));
     auto oldFont = SelectObject(dc, self.font);
-    int y = (bounds.bottom - scale(17)) / 2;
-    SetDCBrushColor(dc, checked ? self.colors.accent : self.colors.paper);
+    int x=0,y=(bounds.bottom-scale(17))/2;
+    auto indicatorBackground=background;
+    if (preset) {
+        indicatorBackground=checked?self.colors.selected:hovered(child)?self.colors.hover:self.colors.paper;
+        rounded(dc,bounds,scale(12),indicatorBackground,checked?self.colors.accent:self.colors.border);
+        x=bounds.right-scale(23);
+        y=scale(10);
+    }
+    SetDCBrushColor(dc,checked && !radio?self.colors.accent:indicatorBackground);
     SetDCPenColor(dc, checked ? self.colors.accent : self.colors.muted);
-    RoundRect(dc, 0, y, scale(17), y + scale(17), scale(5), scale(5));
-    if (checked) {
+    if (radio) {
+        Ellipse(dc,x,y,x+scale(17),y+scale(17));
+        if (checked) {
+            SetDCBrushColor(dc,self.colors.accent);
+            Ellipse(dc,x+scale(4),y+scale(4),x+scale(13),y+scale(13));
+        }
+    } else RoundRect(dc,x,y,x+scale(17),y+scale(17),scale(5),scale(5));
+    if (checked && !radio) {
         SetDCPenColor(dc, GetRValue(self.colors.accent) < 50 ? RGB(255,255,255) : RGB(17,33,55));
         MoveToEx(dc, scale(4), y + scale(9), nullptr);
         LineTo(dc, scale(7), y + scale(12));
         LineTo(dc, scale(13), y + scale(5));
     }
-    bounds.left = scale(25);
     auto label = controlText(child);
-    RECT textArea = bounds;
-    DrawTextW(dc,label.c_str(),static_cast<int>(label.size()),&textArea,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);
-    bounds.top += std::max<LONG>(0,(bounds.bottom-(textArea.bottom-textArea.top))/2);
-    putText(dc,label,bounds,DT_WORDBREAK|DT_EDITCONTROL|DT_END_ELLIPSIS,enabled?self.colors.ink:self.colors.muted);
-    if (GetFocus() == child) DrawFocusRect(dc, &bounds);
+    if (preset) {
+        const auto index=id-PresetRegular;
+        drawIcon(dc,presetIcons[index],scale(12),scale(11),scale(25),checked?self.colors.accent:self.colors.ink);
+        SelectObject(dc,self.wizardButtonFont);
+        putText(dc,label,{scale(45),scale(7),x-scale(4),scale(30)},DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS,self.colors.ink);
+        SelectObject(dc,self.font);
+        putText(dc,tr(presetDescriptions[index]),{scale(45),scale(31),bounds.right-scale(8),bounds.bottom-scale(2)},
+                DT_WORDBREAK,self.colors.muted);
+    } else {
+        bounds.left=scale(25);
+        if (self.wizard) {
+            putText(dc,label,bounds,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS,enabled?self.colors.ink:self.colors.muted);
+        } else {
+            RECT textArea=bounds;
+            DrawTextW(dc,label.c_str(),static_cast<int>(label.size()),&textArea,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);
+            bounds.top+=std::max<LONG>(0,bounds.bottom-(textArea.bottom-textArea.top))/2;
+            putText(dc,label,bounds,DT_WORDBREAK|DT_EDITCONTROL|DT_END_ELLIPSIS,enabled?self.colors.ink:self.colors.muted);
+        }
+    }
+    if (GetFocus() == child) { InflateRect(&bounds,-2,-2); DrawFocusRect(dc,&bounds); }
     SelectObject(dc, oldFont);
     SelectObject(dc, oldPen);
     SelectObject(dc, oldBrush);
     if (msg == WM_PAINT) EndPaint(child, &paint);
     return 0;
+}
+COLORREF Options::wizardAlertColor() const {
+    if (colors.back==colors.paper && colors.ink==colors.border) return colors.ink;
+    return GetRValue(colors.paper)<128?RGB(250,181,66):RGB(138,83,10);
+}
+COLORREF Options::wizardAlertBackground() const {
+    if (colors.back==colors.paper && colors.ink==colors.border) return colors.paper;
+    return GetRValue(colors.paper)<128?RGB(47,38,24):RGB(255,247,229);
+}
+LRESULT CALLBACK Options::paintWizardLabel(HWND child,UINT msg,WPARAM w,LPARAM l,UINT_PTR surface,DWORD_PTR data) {
+    if (msg==WM_ERASEBKGND) return 1;
+    if (msg!=WM_PAINT && msg!=WM_PRINTCLIENT) return DefSubclassProc(child,msg,w,l);
+    auto& self=*reinterpret_cast<Options*>(data);
+    PAINTSTRUCT paint{};
+    auto dc=msg==WM_PAINT?BeginPaint(child,&paint):reinterpret_cast<HDC>(w);
+    RECT bounds{};
+    GetClientRect(child,&bounds);
+    const int id=GetDlgCtrlID(child);
+    const auto old=SelectObject(dc,id==-2?self.heading:self.font);
+    const auto background=surface==WizardAlert?self.wizardAlertBackground():
+        surface==WizardBackdrop?self.colors.back:self.colors.paper;
+    cs::fill(dc,bounds,background);
+    putText(dc,controlText(child),bounds,DT_WORDBREAK,id==-3?self.colors.muted:self.colors.ink);
+    SelectObject(dc,old);
+    if (msg==WM_PAINT) EndPaint(child,&paint);
+    return 0;
+}
+void Options::paintWizardHotkey(const DRAWITEMSTRUCT& item) {
+    auto dc=item.hDC;
+    const auto r=item.rcItem;
+    cs::fill(dc,r,colors.paper);
+    const auto dp=[&](int n){return MulDiv(n,dpi,96);};
+    const auto value=controlText(item.hwndItem);
+    const auto previous=SelectObject(dc,font);
+    constexpr auto flags=DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS;
+    const std::wstring_view press=tr(S::SetupGuidePress);
+    const int pressWidth=measureText(font,press)+dp(5);
+    const int count=static_cast<int>(std::ranges::count(value,L'+'))+1;
+    if (pressWidth+measureText(heading,value)+count*dp(18)>r.right) {
+        putText(dc,value,{0,0,r.right,dp(29)},flags,colors.ink);
+    } else {
+        putText(dc,press,{0,0,pressWidth,dp(29)},flags,colors.muted);
+        SelectObject(dc,heading);
+        int x=pressWidth;
+        auto rest=std::wstring_view(value);
+        while (!rest.empty()) {
+            const auto split=rest.find(L'+');
+            const auto key=rest.substr(0,split);
+            const auto width=measureText(heading,key)+dp(11);
+            const RECT pill{x,dp(2),x+width,dp(27)};
+            rounded(dc,pill,dp(7),colors.hover,colors.border);
+            putText(dc,key,pill,DT_SINGLELINE|DT_VCENTER|DT_CENTER,colors.ink);
+            if (split==rest.npos) break;
+            putText(dc,L"+",{pill.right,0,pill.right+dp(14),dp(29)},DT_SINGLELINE|DT_VCENTER|DT_CENTER,colors.muted);
+            x=pill.right+dp(14);
+            rest.remove_prefix(split+1);
+        }
+    }
+    SelectObject(dc,previous);
 }
 void Options::paintPage(HDC dc) {
 #ifdef CS_UI_FIXTURE
@@ -1113,10 +1299,21 @@ void Options::paintPage(HDC dc) {
         RECT rect{};
         GetClientRect(window, &rect);
         FillRect(dc, &rect, backdrop);
-        const LONG footer = rect.bottom-MulDiv(52,dpi,96);
+        const auto dp=[&](int n){return MulDiv(n,dpi,96);};
+        const LONG footer = rect.bottom-dp(wizard?58:52);
         cs::fill(dc,{0,footer,rect.right,footer+1},colors.border);
-        const auto scaledX = [&](LONG pos) { return MulDiv(pos,rect.right-MulDiv(15,dpi,96),752); };
-        const auto scaledY = [&](LONG pos) { return MulDiv(pos+header-58-scroll,dpi,96); };
+        const auto scaledX = [&](LONG pos) { return MulDiv(pos,rect.right-dp(15),wizard?wizardWidth-15:752); };
+        const auto scaledY = [&](LONG pos) { return dp(pos+(wizard?0:header-58)-scroll); };
+        if (wizard) {
+            const auto previous=SelectObject(dc,wizardTitle);
+            putText(dc,tr(S::SetupHeading),{scaledX(38),dp(7),scaledX(805),dp(40)},DT_SINGLELINE|DT_END_ELLIPSIS,colors.ink);
+            SelectObject(dc,font);
+            putText(dc,tr(S::SetupIntro),{scaledX(39),dp(43),scaledX(799),dp(64)},DT_SINGLELINE|DT_END_ELLIPSIS,colors.muted);
+            putText(dc,tr(S::SetupStep),{scaledX(860),dp(18),scaledX(1012),dp(39)},DT_SINGLELINE|DT_RIGHT,colors.muted);
+            rounded(dc,{scaledX(911),dp(48),scaledX(1012),dp(54)},dp(6),colors.accent,colors.accent);
+            cs::fill(dc,{0,dp(header-1),rect.right,dp(header)},colors.border);
+            SelectObject(dc,previous);
+        }
         int clip = SaveDC(dc);
         if (clip) {
             IntersectClipRect(dc,0,MulDiv(header,dpi,96),rect.right,footer);
@@ -1128,8 +1325,33 @@ void Options::paintPage(HDC dc) {
                         MulDiv(13,dpi,96),colors.paper,colors.border);
             }
             if (wizard) {
-                constexpr Glyph glyphs[]{Glyph::Clipboard,Glyph::Check,Glyph::Save,Glyph::Image};
-                for (int i=0;i<4;++i) drawIcon(dc,glyphs[i],scaledX(481),scaledY(116+i*88),MulDiv(21,dpi,96),colors.accent);
+                constexpr Glyph glyphs[]{Glyph::Grid,Glyph::Open,Glyph::Download,Glyph::Image};
+                for (int i=0;i<4;++i) {
+                    const int y=130+i*75;
+                    const auto x=scaledX(721);
+                    rounded(dc,{x,scaledY(y-1),x+dp(43),scaledY(y+42)},dp(10),colors.hover,colors.border);
+                    drawIcon(dc,glyphs[i],x+dp(10),scaledY(y+9),dp(23),colors.ink);
+                    if (i<3) cs::fill(dc,{x,scaledY(y+70),scaledX(999),scaledY(y+70)+1},colors.border);
+                }
+                const auto custom=GetDlgItem(window,KeyOpen);
+                const auto folder=GetDlgItem(window,Folder);
+                rounded(dc,{scaledX(214),scaledY(326),scaledX(438),scaledY(356)},dp(9),colors.back,
+                        GetFocus()==custom?colors.accent:colors.border);
+                rounded(dc,{scaledX(49),scaledY(594),scaledX(638),scaledY(625)},dp(9),colors.paper,
+                        GetFocus()==folder?colors.accent:colors.border);
+                drawIcon(dc,Glyph::Folder,scaledX(59),scaledY(602),dp(16),colors.muted);
+                cs::fill(dc,{scaledX(486),scaledY(644),scaledX(486)+1,scaledY(666)},colors.border);
+                const auto warning=wizardAlertColor();
+                rounded(dc,{scaledX(283),scaledY(482),scaledX(669),scaledY(556)},dp(10),wizardAlertBackground(),warning);
+                const LONG x=scaledX(299),y=scaledY(505);
+                const POINT triangle[]{{x+dp(11),y},{x+dp(22),y+dp(21)},{x,y+dp(21)},{x+dp(11),y}};
+                const auto pen=SelectObject(dc,GetStockObject(DC_PEN));
+                SetDCPenColor(dc,warning);
+                Polyline(dc,triangle,static_cast<int>(std::size(triangle)));
+                SelectObject(dc,pen);
+                const auto previous=SelectObject(dc,wizardButtonFont);
+                putText(dc,L"!",{x,y+dp(4),x+dp(22),y+dp(21)},DT_CENTER|DT_VCENTER|DT_SINGLELINE,warning);
+                SelectObject(dc,previous);
             }
             RestoreDC(dc,clip);
         }
@@ -1192,7 +1414,7 @@ LRESULT Options::dispatch(UINT msg, WPARAM w, LPARAM l) {
         auto size = reinterpret_cast<MINMAXINFO*>(l);
         MONITORINFO monitor{sizeof monitor};
         const bool known = GetMonitorInfoW(MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST),&monitor) != FALSE;
-        size->ptMinTrackSize = {std::min<LONG>(MulDiv(650,dpi,96),
+        size->ptMinTrackSize = {std::min<LONG>(MulDiv(wizard?904:650,dpi,96),
                 known ? monitor.rcWork.right-monitor.rcWork.left : LONG_MAX),
             std::min<LONG>(MulDiv(355,dpi,96),known ? monitor.rcWork.bottom-monitor.rcWork.top : LONG_MAX)};
         return 0;
@@ -1240,14 +1462,18 @@ LRESULT Options::dispatch(UINT msg, WPARAM w, LPARAM l) {
     }
     case WM_CTLCOLORSTATIC: case WM_CTLCOLOREDIT: case WM_CTLCOLORLISTBOX: {
         auto dc = reinterpret_cast<HDC>(w);
-        SetTextColor(dc, colors.ink);
-        const bool captureActive=recordField && reinterpret_cast<HWND>(l)==recordField;
-        SetBkColor(dc,captureActive?recordColor:colors.paper);
-        return reinterpret_cast<LRESULT>(captureActive?recordBrush:paper);
+        const auto child=reinterpret_cast<HWND>(l);
+        const int id=GetDlgCtrlID(child);
+        SetTextColor(dc, wizard && (id==-3 || !IsWindowEnabled(child))?colors.muted:colors.ink);
+        const bool captureActive=recordField && child==recordField;
+        const bool captureField=wizard && id==KeyOpen;
+        SetBkColor(dc,captureActive?recordColor:captureField?colors.back:colors.paper);
+        return reinterpret_cast<LRESULT>(captureActive?recordBrush:captureField?backdrop:paper);
     }
     case WM_DRAWITEM: {
         const auto& item = *reinterpret_cast<DRAWITEMSTRUCT*>(l);
-        if (item.CtlType == ODT_COMBOBOX) paintComboItem(item);
+        if (wizard && item.CtlID==WizardShortcut) paintWizardHotkey(item);
+        else if (item.CtlType == ODT_COMBOBOX) paintComboItem(item);
         else if (item.CtlType==ODT_LISTBOX && item.hwndItem==suggestions) {
             if (item.itemID==static_cast<UINT>(-1) || item.itemID>=offered.size()) return TRUE;
             const bool selected=(item.itemState&ODS_SELECTED)!=0;
@@ -1269,21 +1495,38 @@ LRESULT Options::dispatch(UINT msg, WPARAM w, LPARAM l) {
     case WM_COMMAND:
         if (wizard) {
             const auto id=LOWORD(w), notification=HIWORD(w);
-            if (notification==CBN_SELCHANGE) {
-                if (id==WizardPreset) setWizardPreset(static_cast<int>(SendDlgItemMessageW(window,WizardPreset,CB_GETCURSEL,0,0)));
-                if (id==Mode) SendDlgItemMessageW(window,WizardPreset,CB_SETCURSEL,2,0);
-                if (id==Theme) {
-                    draft.theme=static_cast<int>(SendDlgItemMessageW(window,Theme,CB_GETCURSEL,0,0));
-                    paletteChanged();
-                }
-                syncWizard();
+            if (notification==CBN_SELCHANGE && id==Theme) {
+                draft.theme=static_cast<int>(SendDlgItemMessageW(window,Theme,CB_GETCURSEL,0,0));
+                paletteChanged();
                 return 0;
             }
+            if ((id==Folder || id==KeyOpen) && (notification==EN_SETFOCUS || notification==EN_KILLFOCUS))
+                InvalidateRect(window,nullptr,FALSE);
             if (notification==BN_CLICKED) {
-                if (id==AutoImages || id==AutoText) SendDlgItemMessageW(window,WizardPreset,CB_SETCURSEL,2,0);
+                if (id>=PresetRegular && id<=PresetCustom) {
+                    selectWizardChoice(PresetRegular,PresetCustom,id);
+                    setWizardPreset(id);
+                }
+                if (id>=ShortcutStandard && id<=ShortcutCustom) {
+                    endRecord();
+                    selectWizardChoice(ShortcutStandard,ShortcutCustom,id);
+                }
+                if (id==SaveManual || id==SaveAutomatic) selectWizardChoice(SaveManual,SaveAutomatic,id);
+                if (id==AutoImages || id==AutoText || id==SaveManual || id==SaveAutomatic)
+                    selectWizardChoice(PresetRegular,PresetCustom,PresetCustom);
                 if (id==Browse) browse();
-                if (id==Confirm || id==IDOK) finishWizard(false);
-                if (id==WizardSkip) finishWizard(true);
+                if (id==WizardEditKey) {
+                    auto field=GetDlgItem(window,KeyOpen);
+                    if (IsWindowEnabled(field)) {
+#ifndef CS_UI_FIXTURE
+                        SetFocus(field);
+#endif
+                        beginRecord(field);
+                    }
+                }
+                if (id==Confirm || id==IDOK) { finishWizard(false); return 0; }
+                if (id==WizardSkip) { finishWizard(true); return 0; }
+                syncWizard();
             }
             return 0;
         }
@@ -1397,7 +1640,7 @@ HWND Options::create(HWND owner,App& app,bool wizard) {
     GetMonitorInfoW(IsWindowVisible(owner) ? MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST) :
         MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST), &monitor);
     UINT dpi = IsWindowVisible(owner) ? GetDpiForWindow(owner) : GetDpiForSystem();
-    RECT bounds{0,0,MulDiv(752,dpi,96),MulDiv(wizard?717:581,dpi,96)};
+    RECT bounds{0,0,MulDiv(wizard?wizardWidth:752,dpi,96),MulDiv(wizard?wizardHeight:581,dpi,96)};
     const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MAXIMIZEBOX |
         WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
     AdjustWindowRectExForDpi(&bounds, style, FALSE, WS_EX_CONTROLPARENT, dpi);
@@ -1419,7 +1662,8 @@ HWND Options::create(HWND owner,App& app,bool wizard) {
         #else
         ShowWindow(window, SW_SHOWNORMAL);
         SetForegroundWindow(window);
-        SetFocus(GetDlgItem(window,wizard?WizardPreset:SectionGeneral));
+        const auto first=wizard?GetNextDlgTabItem(window,nullptr,FALSE):GetDlgItem(window,SectionGeneral);
+        if (first) SetFocus(first);
         #endif
     }
     return window;

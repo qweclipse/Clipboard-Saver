@@ -307,6 +307,9 @@ function Select-Option([IntPtr]$Window,[int]$Control,[int]$Index) {
     [FixtureWindow]::Message([FixtureWindow]::GetDlgItem($Window,$Control),0x014E,$Index) | Out-Null
     [FixtureWindow]::Message($Window,0x0111,(65536+$Control)) | Out-Null
 }
+function Click-Choice([IntPtr]$Window,[int]$Id) {
+    [FixtureWindow]::Message([FixtureWindow]::GetDlgItem($Window,$Id),0xF5) | Out-Null
+}
 $result = [ordered]@{}
 $p = $null
 $main = [IntPtr]::Zero
@@ -354,28 +357,46 @@ try {
             $notice = [FixtureWindow]::GetDlgItem($wizard,404)
             $images = [FixtureWindow]::GetDlgItem($wizard,410)
             $text = [FixtureWindow]::GetDlgItem($wizard,411)
-            $mode = [FixtureWindow]::GetDlgItem($wizard,409)
+            $manual = [FixtureWindow]::GetDlgItem($wizard,757)
+            $automatic = [FixtureWindow]::GetDlgItem($wizard,758)
+            $capture = [FixtureWindow]::GetDlgItem($wizard,415)
             Assert-Fixture ([FixtureWindow]::Message($notice,0xF0) -eq 0) 'Fresh notifications are enabled.'
             [FixtureWindow]::SetText($field,'C:\Examples\Clipboard Saver')
-            Select-Option $wizard 741 0
-            Assert-Fixture (([FixtureWindow]::Message($mode,0x0147) -eq 0) -and
+            Click-Choice $wizard 750
+            Assert-Fixture (([FixtureWindow]::Message($manual,0xF0) -eq 1) -and
                 ![FixtureWindow]::IsWindowEnabled($images)) 'Regular preset did not switch to manual.'
-            Select-Option $wizard 408 1
-            Snapshot $wizard "setup-light-$tag"
-            Select-Option $wizard 741 1
-            Assert-Fixture (([FixtureWindow]::Message($mode,0x0147) -eq 1) -and
-                ([FixtureWindow]::Message($images,0xF0) -eq 1) -and ([FixtureWindow]::Message($text,0xF0) -eq 0)) 'Screenshot preset is not image-only.'
-            Assert-Fixture ([FixtureWindow]::Text($field) -eq 'C:\Examples\Clipboard Saver') 'Preset replaced the folder.'
-            Select-Option $wizard 742 1
-            Assert-Fixture ([FixtureWindow]::Text([FixtureWindow]::GetDlgItem($wizard,743)) -eq 'Win+V') 'The guide did not follow the hotkey.'
-            Select-Option $wizard 742 2
-            Assert-Fixture ([FixtureWindow]::Text([FixtureWindow]::GetDlgItem($wizard,743)) -eq 'Win+Shift+V') 'The additional Win shortcut did not update the guide.'
-            Select-Option $wizard 742 0
+            Assert-Fixture ([FixtureWindow]::Disjoint($wizard,[int[]]@(750,751,752))) 'Preset cards overlap.'
             Select-Option $wizard 408 2
             Snapshot $wizard "setup-dark-$tag"
-            [FixtureWindow]::Message($text,0xF1,1) | Out-Null
-            [FixtureWindow]::Message($wizard,0x0111,411) | Out-Null
-            Assert-Fixture ([FixtureWindow]::Message([FixtureWindow]::GetDlgItem($wizard,741),0x0147) -eq 2) 'Manual format change did not activate the custom preset.'
+            Click-Choice $wizard 751
+            Assert-Fixture (([FixtureWindow]::Message($automatic,0xF0) -eq 1) -and
+                ([FixtureWindow]::Message($images,0xF0) -eq 1) -and ([FixtureWindow]::Message($text,0xF0) -eq 0)) 'Screenshot preset is not image-only.'
+            Assert-Fixture ([FixtureWindow]::Text($field) -eq 'C:\Examples\Clipboard Saver') 'Preset replaced the folder.'
+            Click-Choice $wizard 754
+            Assert-Fixture ([FixtureWindow]::Text([FixtureWindow]::GetDlgItem($wizard,743)) -eq 'Win+V') 'The guide did not follow the hotkey.'
+            Click-Choice $wizard 755
+            Assert-Fixture ([FixtureWindow]::Text([FixtureWindow]::GetDlgItem($wizard,743)) -eq 'Win+Shift+V') 'The additional Win shortcut did not update the guide.'
+            Click-Choice $wizard 756
+            Assert-Fixture ([FixtureWindow]::IsWindowEnabled($capture)) 'Custom shortcut editor did not enable.'
+            Click-Choice $wizard 759
+            In-Option $wizard 415 0x7C 7 | Out-Null
+            Assert-Fixture ([FixtureWindow]::Text([FixtureWindow]::GetDlgItem($wizard,743)) -eq 'Ctrl+Alt+Shift+F13') 'Recording did not update the guide.'
+            Click-Choice $wizard 753
+            Assert-Fixture (![FixtureWindow]::IsWindowEnabled($capture)) 'Standard shortcut did not disable recording.'
+            Select-Option $wizard 408 1
+            Snapshot $wizard "setup-light-$tag"
+            Click-Choice $wizard 411
+            Assert-Fixture ([FixtureWindow]::Message([FixtureWindow]::GetDlgItem($wizard,752),0xF0) -eq 1) 'Manual format change did not activate the custom preset.'
+            $setupWidth=[FixtureWindow]::Width($wizard)
+            $setupHeight=[FixtureWindow]::Height($wizard)
+            [FixtureWindow]::Resize($wizard,904,600)
+            Assert-Fixture ([FixtureWindow]::Visible([FixtureWindow]::GetDlgItem($wizard,670))) 'Short setup window has no scrollbar.'
+            [FixtureWindow]::Message($wizard,0x0115,7) | Out-Null
+            Assert-Fixture ([FixtureWindow]::Visible($field)) 'Scroll did not expose the save folder.'
+            Assert-Fixture ([FixtureWindow]::Visible([FixtureWindow]::GetDlgItem($wizard,435))) 'Finish button scrolled out of view.'
+            [FixtureWindow]::Resize($wizard,$setupWidth,$setupHeight)
+            [FixtureWindow]::Message($wizard,0x0115,6) | Out-Null
+            $result.CompactSetupLayout='PASS'
             if ($language) {
                 [FixtureWindow]::SetText($field,$exportDir)
                 [FixtureWindow]::Message($wizard,0x0111,435) | Out-Null
@@ -396,7 +417,7 @@ try {
             [FixtureWindow]::Message($options,0x0111,506) | Out-Null
             $before = (Get-FileHash -LiteralPath $ini).Hash
             [FixtureWindow]::Message($options,0x0111,740) | Out-Null
-            $wizard = Wait-For { $child = [FixtureWindow]::Find('ClipboardSaver.Settings',$p.Id); if ([FixtureWindow]::GetDlgItem($child,741) -ne [IntPtr]::Zero) { $child } } 'reopened wizard'
+            $wizard = Wait-For { $child = [FixtureWindow]::Find('ClipboardSaver.Settings',$p.Id); if ([FixtureWindow]::GetDlgItem($child,750) -ne [IntPtr]::Zero) { $child } } 'reopened wizard'
             [FixtureWindow]::Message($wizard,0x0111,744) | Out-Null
             Assert-Fixture ((Get-FileHash -LiteralPath $ini).Hash -eq $before) 'Repeating and skipping the wizard changed preferences.'
             Stop-Fixture $p $main
