@@ -290,6 +290,9 @@ void App::initialize() {
 #ifdef CS_UI_FIXTURE
     const auto fixtureFolder=fs::path(modulePath()).parent_path();
     config=(fs::is_regular_file(fixtureFolder/L"installed.flag")?fixtureFolder/L"QaConfig":fixtureFolder)/L"ClipboardSaver.ini";
+    wchar_t initialHistory[2]{};
+    if (GetEnvironmentVariableW(L"CS_FIXTURE_HISTORY",initialHistory,2)==1 && initialHistory[0]==L'0')
+        fixtureHistoryState=HistoryState::Disabled;
 #else
     config = settingsPath(&portableFallback);
 #endif
@@ -349,9 +352,20 @@ void App::initialize() {
         SendMessageW(tips,TTM_ADDTOOLW,0,reinterpret_cast<LPARAM>(&tool));
     }
     status = control(window, WC_STATICW, L"", SS_LEFT | SS_ENDELLIPSIS, Status);
-    HWND system = control(window, WC_BUTTONW, tr(S::WindowsSettings), WS_TABSTOP | BS_OWNERDRAW,
-                          SystemSettings);
-    ShowWindow(system, SW_HIDE);
+    control(window, WC_STATICW, L"", SS_OWNERDRAW, HistoryIndicator);
+    HWND system=control(window,WC_BUTTONW,tr(S::HistoryEnable),button,SystemSettings);
+    ShowWindow(system,SW_HIDE);
+#ifndef CS_UI_FIXTURE
+    try {
+        enabledSubscription=dt::Clipboard::HistoryEnabledChanged([target=window](auto const&,auto const&) {
+            PostMessageW(target,historyStateChanged,0,0);
+        });
+        enabledEvents=true;
+    } catch (const winrt::hresult_error& error) {
+        journalEvent(LogLevel::Warn,"History","Could not subscribe to history state changes",static_cast<DWORD>(error.code().value));
+    }
+#endif
+    checkHistoryState();
     readFavorites();
     observed=clipboardMoment();
 #ifndef CS_UI_FIXTURE
@@ -379,9 +393,10 @@ void App::localize() {
     constexpr std::pair<int, S> labels[]{
         {Manual, S::Manual}, {Automatic, S::Automatic}, {Refresh, S::Refresh}, {SettingsButton, S::Settings},
         {All, S::All}, {Images, S::Images}, {Text, S::Text}, {Favorites, S::Favorites}, {Recent, S::Recent},
-        {SystemSettings, S::WindowsSettings}
+        {SystemSettings, S::HistoryEnable}
     };
     for (auto [id, label] : labels) SetDlgItemTextW(window, id, tr(label));
+    SetDlgItemTextW(window,HistoryIndicator,tr(historyStateLabel(historyState)));
     SendMessageW(edit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(tr(S::Search)));
     rebuildList();
     layout();
@@ -579,6 +594,7 @@ void App::show(bool useCompact) {
     }
 #endif
     preparingWindow=false;
+    checkHistoryState();
     const bool reuseHistory=wasVisible && !changedMode && historyAvailable && !historyDirty &&
         historyEvents && enabledEvents;
     if (compact && !reuseHistory && (!wasVisible || changedMode)) {
@@ -605,12 +621,13 @@ void App::show(bool useCompact) {
         SetWindowPos(window,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);
     else SetWindowPos(window,nullptr,-30000,-30000,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_SHOWWINDOW);
 #endif
+    if (historyState!=HistoryState::Enabled) refreshHistory();
     if (!wasVisible || changedMode)
         RedrawWindow(window,nullptr,nullptr,RDW_INVALIDATE|RDW_NOERASE|RDW_ALLCHILDREN|RDW_UPDATENOW);
 #ifdef CS_UI_FIXTURE
     markCompactPhase(useCompact,5);
 #endif
-    if (!compact || !reuseHistory) PostMessageW(window,historyOpen,0,0);
+    if (historyState==HistoryState::Enabled && (!compact || !reuseHistory)) PostMessageW(window,historyOpen,0,0);
 }
 void App::hide() {
     closePreview();
@@ -642,6 +659,7 @@ void App::openSettings() {
 void App::openSetup() {
     if (settingsWindow) return;
     menuOpen=true;
+    checkHistoryState();
     settingsWindow=createSettings(window,*this,true);
     menuOpen=false;
 }
@@ -668,9 +686,7 @@ void App::runCommand(int id) {
     case Automatic: changeMode(true); return;
     case SettingsButton: openSettings(); return;
     case Refresh: refreshHistory(); return;
-    case SystemSettings:
-        ShellExecuteW(window, L"open", L"ms-settings:clipboard", nullptr, nullptr, SW_SHOWNORMAL);
-        return;
+    case SystemSettings: openHistorySettings(window); return;
     case All: case Images: case Text: case Favorites: case Recent:
         closeHover();
         scroll.jump(0);
@@ -842,6 +858,11 @@ LRESULT CALLBACK App::windowProc(HWND window, UINT message, WPARAM w, LPARAM l) 
 }
 LRESULT App::dispatch(UINT message, WPARAM w, LPARAM l) {
 #ifdef CS_UI_FIXTURE
+    if (message==WM_APP+125 && w<=static_cast<unsigned>(HistoryState::Disabled)) {
+        fixtureHistoryState=static_cast<HistoryState>(w);
+        refreshHistory();
+        return 1;
+    }
     if (message==WM_APP+119) return loadFixtureUpdate(w!=0);
     if (message==WM_APP+118 && w<5) {
         LARGE_INTEGER frequency{};
@@ -1083,6 +1104,7 @@ LRESULT App::dispatch(UINT message, WPARAM w, LPARAM l) {
         return 0;
     case workReady: processResults(); return 0;
     case historyReady: finishHistory(); return 0;
+    case historyStateChanged: refreshHistory(); return 0;
     case historyOpen:
         KillTimer(window,historyTimer);
         refreshHistory();
@@ -1159,8 +1181,10 @@ LRESULT App::dispatch(UINT message, WPARAM w, LPARAM l) {
         }
         if (LOWORD(w) == WA_INACTIVE && compact && settings.dismissOnBlur && !menuOpen && !settingsWindow && !popupForeground(reinterpret_cast<HWND>(l)))
             hide();
-        else if (LOWORD(w) != WA_INACTIVE && historyDirty && IsWindowVisible(window))
-            SetTimer(window, historyTimer, 80, nullptr);
+        else if (LOWORD(w)!=WA_INACTIVE && IsWindowVisible(window)) {
+            if (checkHistoryState() && historyState!=HistoryState::Enabled) refreshHistory();
+            else if (historyDirty) SetTimer(window, historyTimer, 80, nullptr);
+        }
         return 0;
     case WM_HOTKEY:
         if (recordingShortcut || (settingsWindow && GetForegroundWindow()==settingsWindow)) return 0;

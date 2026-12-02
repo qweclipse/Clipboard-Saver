@@ -29,7 +29,7 @@ struct Item {
 #ifdef CS_UI_FIXTURE
     std::shared_ptr<Payload> fixture;
     unsigned fixtureWidth{}, fixtureHeight{}, fixtureStyle{};
-    bool current() const { return !native && !fixture && !fixtureWidth; }
+    bool current() const { return sequence || (!native && !fixture && !fixtureWidth); }
 #else
     bool current() const { return !native; }
 #endif

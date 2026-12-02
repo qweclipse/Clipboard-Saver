@@ -48,11 +48,81 @@ std::wstring rowName(const Row& row, bool saved, bool favorite) {
 }
 }
 
-void App::refreshHistory() {
-    if (!IsWindowVisible(window) || quitting) return;
-    closeHover();
+S historyStateLabel(HistoryState state) {
+    if (state==HistoryState::Enabled) return S::HistoryIndicatorOn;
+    if (state==HistoryState::Disabled) return S::HistoryIndicatorOff;
+    return S::HistoryIndicatorUnknown;
+}
+
+bool App::checkHistoryState() {
 #ifdef CS_UI_FIXTURE
-    if (rows.empty()) rows = fixtureRows();
+    const auto next=fixtureHistoryState;
+    const DWORD error=next==HistoryState::Unknown?ERROR_NOT_SUPPORTED:0;
+#else
+    auto next=HistoryState::Unknown;
+    DWORD error{};
+    try {
+        next=dt::Clipboard::IsHistoryEnabled()?HistoryState::Enabled:HistoryState::Disabled;
+    } catch (const winrt::hresult_error& failure) {
+        error=static_cast<DWORD>(failure.code().value);
+    }
+#endif
+    if (historyStateChecked && next==historyState) return false;
+    historyState=next;
+    historyStateChecked=true;
+    historyDirty=true;
+    SetDlgItemTextW(window,HistoryIndicator,tr(historyStateLabel(next)));
+    InvalidateRect(GetDlgItem(window,HistoryIndicator),nullptr,FALSE);
+    ShowWindow(GetDlgItem(window,SystemSettings),next==HistoryState::Disabled?SW_SHOWNA:SW_HIDE);
+    if (settingsWindow) PostMessageW(settingsWindow,historyStateChanged,0,0);
+    if (next==HistoryState::Unknown)
+        journalEvent(LogLevel::Warn,"History","Could not determine Windows clipboard history state",error);
+    else if (next==HistoryState::Enabled)
+        journalEvent(LogLevel::Info,"History","Windows clipboard history enabled");
+    else {
+        journalEvent(LogLevel::Info,"History","Windows clipboard history disabled");
+#ifndef CS_UI_FIXTURE
+        DWORD allowed{}, bytes=sizeof allowed;
+        if (RegGetValueW(HKEY_LOCAL_MACHINE,L"Software\\Policies\\Microsoft\\Windows\\System",L"AllowClipboardHistory",
+                RRF_RT_REG_DWORD,nullptr,&allowed,&bytes)==ERROR_SUCCESS && !allowed)
+            journalEvent(LogLevel::Warn,"History","Windows policy disallows clipboard history",ERROR_ACCESS_DISABLED_BY_POLICY);
+#endif
+    }
+    return true;
+}
+
+void App::openHistorySettings(HWND owner) {
+#ifdef CS_UI_FIXTURE
+    (void)owner;
+    journalEvent(LogLevel::Info,"History","Fixture requested ms-settings:clipboard");
+#else
+    const auto result=reinterpret_cast<INT_PTR>(ShellExecuteW(owner,L"open",L"ms-settings:clipboard",nullptr,nullptr,SW_SHOWNORMAL));
+    if (result<=32) {
+        journalEvent(LogLevel::Warn,"History","Could not open Windows clipboard settings",static_cast<DWORD>(result));
+        MessageBoxW(owner,tr(S::HistorySettingsFailed),tr(S::AppTitle),MB_OK|MB_ICONWARNING);
+    }
+#endif
+}
+
+void App::refreshHistory() {
+    if (quitting) return;
+    checkHistoryState();
+    if (!IsWindowVisible(window)) return;
+    closeHover();
+    if (historyState!=HistoryState::Enabled) {
+        if (auto operation=std::exchange(history,nullptr)) {
+            KillTimer(window,historyTimeout);
+            try { operation.Cancel(); } catch (...) {}
+        }
+        listing=false;
+        historyDirty=false;
+        setSource(historyState==HistoryState::Disabled?S::HistoryDisabled:S::HistoryUnavailable);
+        liveFallback();
+        return;
+    }
+#ifdef CS_UI_FIXTURE
+    if (rows.empty() || showingCurrent) rows = fixtureRows();
+    showingCurrent=false;
     historyAvailable = true;
     setSource(S::HistorySource);
     rebuildList();
@@ -80,20 +150,8 @@ void App::refreshHistory() {
             historyEvents = true;
         } catch (...) {}
     }
-    if (!enabledEvents) {
-        try {
-            enabledSubscription = dt::Clipboard::HistoryEnabledChanged(dispatchChange);
-            enabledEvents = true;
-        } catch (...) {}
-    }
     historyAvailable = false;
     try {
-        if (!dt::Clipboard::IsHistoryEnabled()) {
-            setSource(S::HistoryDisabled);
-            journalEvent(LogLevel::Info, "History", "Windows clipboard history disabled");
-            liveFallback();
-            return;
-        }
         if (sourceStatus!=S::HistoryLoading) setStatus(tr(S::HistoryLoading));
         history = dt::Clipboard::GetHistoryItemsAsync();
         listing = true;
@@ -117,7 +175,8 @@ void App::finishHistory() {
         auto result = operation.GetResults();
         if (result.Status() != dt::ClipboardHistoryItemsResultStatus::Success) {
             const bool denied = result.Status() == dt::ClipboardHistoryItemsResultStatus::AccessDenied;
-            setSource(denied ? S::HistoryDenied : S::HistoryDisabled);
+            checkHistoryState();
+            setSource(denied ? S::HistoryDenied : historyState==HistoryState::Disabled?S::HistoryDisabled:S::HistoryUnavailable);
             if (denied) journalEvent(LogLevel::Warn, "History", "Access denied", ERROR_ACCESS_DENIED);
             liveFallback();
         } else {
@@ -145,12 +204,12 @@ void App::finishHistory() {
                 return a.item.native.Timestamp() > b.item.native.Timestamp();
             });
             historyAvailable = true;
-            const bool removeSystemLink=std::exchange(systemLink,false);
+            if (std::exchange(showingCurrent,false))
+                journalEvent(LogLevel::Info,"History","Windows clipboard history access restored");
             setSource(rows.empty() ? S::HistoryEmpty : S::HistorySource);
             journalEvent(LogLevel::Debug, "History", "System history loaded");
             rebuildList();
             searchItems();
-            if (removeSystemLink) layout();
             KillTimer(window,viewTimer);
             requestPreviews();
         }
@@ -168,10 +227,18 @@ void App::finishHistory() {
 void App::liveFallback() {
     cancelView();
     historyAvailable = false;
-    systemLink = true;
+    showingCurrent=true;
     rows.clear();
+#ifdef CS_UI_FIXTURE
+    auto current=fixtureRows();
+    if (!current.empty()) {
+        rows.push_back(std::move(current.front()));
+        rows.front().item.sequence=fixtureClipboardSequence;
+    }
+#else
     static const UINT png = RegisterClipboardFormatW(L"PNG");
     bool image = IsClipboardFormatAvailable(CF_DIB) || IsClipboardFormatAvailable(CF_DIBV5) ||
+                 IsClipboardFormatAvailable(CF_BITMAP) ||
                  (png && IsClipboardFormatAvailable(png));
     bool text = IsClipboardFormatAvailable(CF_UNICODETEXT) != FALSE;
     if (text || image) {
@@ -183,10 +250,9 @@ void App::liveFallback() {
         row.details = true;
         rows.push_back(std::move(row));
     }
-    ShowWindow(GetDlgItem(window, SystemSettings), SW_SHOWNA);
+#endif
     setStatus({});
     rebuildList();
-    layout();
 }
 Row* App::selection() {
     const auto index = SendMessageW(list, LB_GETCURSEL, 0, 0);
@@ -208,7 +274,7 @@ void App::rebuildList() {
         if (category == Images && !row.item.image) continue;
         if (category == Text && !row.item.text) continue;
         if (category == Favorites && !favorite) continue;
-        if (!query.empty() && (!row.searched || !row.matched)) continue;
+        if (!query.empty() && !showingCurrent && (!row.searched || !row.matched)) continue;
         if (category == Recent && visible.size() >= 8) break;
         auto item = rowName(row, saved.contains(row.item.stamp.id), favorite);
         if (SendMessageW(list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(item.c_str())) < 0) break;
@@ -420,7 +486,10 @@ void App::clipboardEvent(ClipboardMoment event) {
         if (!autoCapture) autoCapture=std::make_unique<AutoCapture>(*worker);
         autoCapture->submit(event,settings);
     }
-    if (IsWindowVisible(window) && !historyAvailable && systemLink && !listing) liveFallback();
+    if (IsWindowVisible(window) && !historyAvailable && showingCurrent && !listing) {
+        if (hoverItem && hoverItem->current()) closePreview();
+        liveFallback();
+    }
 }
 void App::saveCurrent(DWORD sequence,const fs::path& path,std::optional<Kind> kind) {
     Stamp at;
@@ -610,7 +679,7 @@ void App::listContext(POINT position) {
     closeHover();
     auto kind = preferred(row->item, settings);
     if (kind) {
-        if (settings.previews && !row->item.current()) AppendMenuW(menu,MF_STRING,ViewItem,tr(S::ViewItem));
+        if (settings.previews) AppendMenuW(menu,MF_STRING,ViewItem,tr(S::ViewItem));
         AppendMenuW(menu, MF_STRING, Save, (tr(S::SaveMenu) + keyLabel(settings.keys[SaveKey])).c_str());
         AppendMenuW(menu, MF_STRING, SaveAs, tr(S::SaveAs));
         if (row->item.image && row->item.text) {

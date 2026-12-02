@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.2
+
+- Added a Windows clipboard history indicator to the main window, compact window and first-run setup. The Enable button opens Windows Settings.
+- Clipboard Saver updates the indicator when Windows reports a change. When history is unavailable, the app shows the current clipboard item and supports preview and export.
+- Windows clipboard history is configured in Windows Settings. This release does not change the system preference.
+
 ## 1.3.1
 
 - Installed updates confirm both versions, finish pending exports and save settings before closing. Inno Setup starts the verified new version and the Updates page reports success. If setup ends early after shutdown, it reopens the previous version when it is still installed.

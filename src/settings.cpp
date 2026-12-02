@@ -109,6 +109,7 @@ class Options {
 
     void build();
     void buildWizard();
+    void updateWizardHistory();
     void wizardChoice(int id, S text, int x, int y, int width, int height, bool first=false);
     void selectWizardChoice(int first,int last,int selected);
     int selectedWizardChoice(int first,int last) const;
@@ -483,6 +484,9 @@ void Options::buildWizard() {
     caption(S::SetupSave,782,302,219,47);
     title(S::SetupPreviewTitle,782,355,219);
     caption(S::SetupPreview,782,377,219,61);
+    add(0,HistoryIndicator,WC_STATICW,tr(historyStateLabel(app.clipboardHistoryState())),SS_OWNERDRAW,719,467,291,22);
+    add(0,SystemSettings,WC_BUTTONW,tr(S::HistoryEnable),WS_TABSTOP|BS_OWNERDRAW,719,493,91,25);
+    caption(S::HistoryGuide,719,526,281,50,WizardBackdrop);
     control(window,WC_BUTTONW,tr(S::SetupStart),WS_TABSTOP|BS_OWNERDRAW,Confirm);
     control(window,WC_BUTTONW,tr(S::SetupSkip),WS_TABSTOP|BS_OWNERDRAW,WizardSkip);
 
@@ -499,6 +503,11 @@ void Options::buildWizard() {
          std::pair{AutoImages,draft.images},std::pair{AutoText,draft.text}})
         CheckDlgButton(window,id,value?BST_CHECKED:BST_UNCHECKED);
     syncWizard();
+}
+void Options::updateWizardHistory() {
+    SetDlgItemTextW(window,HistoryIndicator,tr(historyStateLabel(app.clipboardHistoryState())));
+    InvalidateRect(GetDlgItem(window,HistoryIndicator),nullptr,FALSE);
+    layout();
 }
 void Options::syncWizard() {
     const int selected=selectedWizardChoice(ShortcutStandard,ShortcutCustom);
@@ -618,7 +627,8 @@ void Options::layout() {
         const int fy=field.y+offset-scroll;
         const int actual=field.combo?29:field.h;
         const bool hasText=GetDlgCtrlID(field.window)!=MaintainNote || GetWindowTextLengthW(field.window)>0;
-        const bool shown=hasText && field.page==selectedPage && fy>=header && fy+actual<=height-footer-2;
+        const bool allowed=GetDlgCtrlID(field.window)!=SystemSettings || app.clipboardHistoryState()==HistoryState::Disabled;
+        const bool shown=allowed && hasText && field.page==selectedPage && fy>=header && fy+actual<=height-footer-2;
         if (!shown) {
             if (field.placedDpi) batch.place(field.window,0,0,0,0,dpi,false);
             field.placedDpi=0;
@@ -1488,6 +1498,10 @@ LRESULT Options::dispatch(UINT msg, WPARAM w, LPARAM l) {
         layout();
         return 0;
     case WM_APP+30: updatePanel(); return 0;
+    case historyStateChanged: if (wizard) updateWizardHistory(); return 0;
+    case WM_ACTIVATE:
+        if (wizard && LOWORD(w)!=WA_INACTIVE && app.checkHistoryState()) updateWizardHistory();
+        break;
     case WM_WINDOWPOSCHANGING: {
         auto pos=reinterpret_cast<WINDOWPOS*>(l);
         if (!(pos->flags&SWP_NOSIZE)) pos->flags|=SWP_NOCOPYBITS;
@@ -1556,7 +1570,8 @@ LRESULT Options::dispatch(UINT msg, WPARAM w, LPARAM l) {
     }
     case WM_DRAWITEM: {
         const auto& item = *reinterpret_cast<DRAWITEMSTRUCT*>(l);
-        if (wizard && item.CtlID==WizardShortcut) paintWizardHotkey(item);
+        if (wizard && item.CtlID==HistoryIndicator) paintHistoryIndicator(item,app.clipboardHistoryState(),colors,font,dpi);
+        else if (wizard && item.CtlID==WizardShortcut) paintWizardHotkey(item);
         else if (item.CtlType == ODT_COMBOBOX) paintComboItem(item);
         else if (item.CtlType==ODT_LISTBOX && item.hwndItem==suggestions) {
             if (item.itemID==static_cast<UINT>(-1) || item.itemID>=offered.size()) return TRUE;
@@ -1598,6 +1613,7 @@ LRESULT Options::dispatch(UINT msg, WPARAM w, LPARAM l) {
                 if (id==SaveManual || id==SaveAutomatic) selectWizardChoice(SaveManual,SaveAutomatic,id);
                 if (id==AutoImages || id==AutoText || id==SaveManual || id==SaveAutomatic)
                     selectWizardChoice(PresetRegular,PresetCustom,PresetCustom);
+                if (id==SystemSettings) app.openHistorySettings(window);
                 if (id==Browse) browse();
                 if (id==WizardEditKey) {
                     auto field=GetDlgItem(window,KeyOpen);

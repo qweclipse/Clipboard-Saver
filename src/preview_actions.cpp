@@ -56,7 +56,7 @@ void App::considerHover(int index,POINT client) {
     SetTimer(window,hoverTimer,std::max(1u,settings.previewDelay),nullptr);
 }
 void App::showPreview(const Item& selected,bool floating) {
-    if (!settings.previews || selected.current() || (!selected.image && !selected.text)) return;
+    if (!settings.previews || (!selected.image && !selected.text)) return;
     Item item=selected;
     RECT anchor=hoverAnchor;
     if (!floating) {
@@ -87,7 +87,11 @@ void App::requestLarger(bool quality) {
     const unsigned maxBytes=std::min(settings.memory?settings.memory:64u,64u)*1024u*1024u;
     const auto producer=worker.get();
     if (!producer->enqueue(Worker::Peek,
-        [producer,item=*hoverItem,kind,epoch,generation=&previewEpoch,dims,maxBytes,quality](FileSaver&,const Worker::Sink& finish) {
+        [producer,item=*hoverItem,kind,epoch,generation=&previewEpoch,dims,maxBytes,quality
+#ifndef CS_UI_FIXTURE
+            ,value=settings
+#endif
+        ](FileSaver&,const Worker::Sink& finish) {
             WorkResult result;
             result.type=kind==Kind::Image?WorkResult::ViewerImage:WorkResult::ViewerText;
             result.version=epoch;
@@ -95,7 +99,15 @@ void App::requestLarger(bool quality) {
             CancelWork cancel=[&]{return generation->load()!=epoch || producer->urgent();};
             try {
                 if (cancel()) { result.message=tr(S::PreviewInterrupted); finish(std::move(result)); return; }
-                auto payload=itemData(item,kind,cancel);
+                Payload payload;
+#ifndef CS_UI_FIXTURE
+                if (item.current()) {
+                    auto current=currentClipboard(nullptr,item.sequence,false,value,kind);
+                    if (current.status!=ClipResult::Ready) throw Error(tr(S::PreviewUnavailable));
+                    payload=std::move(current.payload);
+                } else
+#endif
+                    payload=itemData(item,kind,cancel);
                 if (cancel()) { result.message=tr(S::PreviewInterrupted); finish(std::move(result)); return; }
                 if (kind==Kind::Text) {
                     constexpr size_t cap=240000;

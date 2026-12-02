@@ -84,6 +84,20 @@ void rounded(HDC dc, RECT bounds, int radius, COLORREF brush, COLORREF pen) {
     SelectObject(dc, oldPen);
     SelectObject(dc, oldBrush);
 }
+void paintHistoryIndicator(const DRAWITEMSTRUCT& item, HistoryState state, const Palette& palette, HFONT font, UINT dpi) {
+    auto bounds=item.rcItem;
+    const int dot=MulDiv(7,dpi,96);
+    const int y=(bounds.top+bounds.bottom-dot)/2;
+    const bool dark=GetRValue(palette.back)<128;
+    const auto color=state==HistoryState::Enabled?(dark?RGB(114,181,139):RGB(60,129,83)):
+        state==HistoryState::Disabled?(dark?RGB(212,129,134):RGB(173,69,75)):palette.muted;
+    fill(item.hDC,bounds,palette.back);
+    rounded(item.hDC,{bounds.left,y,bounds.left+dot,y+dot},dot,color,color);
+    bounds.left+=dot+MulDiv(7,dpi,96);
+    const auto old=SelectObject(item.hDC,font);
+    putText(item.hDC,controlText(item.hwndItem),bounds,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS,palette.muted);
+    SelectObject(item.hDC,old);
+}
 HWND control(HWND host, const wchar_t* cls, const wchar_t* label, DWORD style, int id, DWORD ex) {
     auto window = CreateWindowExW(ex, cls, label, WS_CHILD | WS_VISIBLE | style, 0, 0, 0, 0,
         host, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), GetModuleHandleW(nullptr), nullptr);
@@ -162,7 +176,7 @@ void App::layout() {
     const int width=MulDiv(client.right,96,dpi),height=MulDiv(client.bottom,96,dpi);
     if (width<=0 || height<=0) return;
     if (!toolbarWidths[0]) {
-        constexpr S captions[]{S::Manual,S::Automatic,S::Refresh,S::Search,S::WindowsSettings};
+        constexpr S captions[]{S::Manual,S::Automatic,S::Refresh,S::Search,S::HistoryEnable};
         for (size_t i=0;i<std::size(captions);++i)
             toolbarWidths[i]=MulDiv(measureText(font,tr(captions[i])),96,dpi);
     }
@@ -174,9 +188,9 @@ void App::layout() {
     const int manual=toolbarWidths[0]+(compact?39:43), autoSave=toolbarWidths[1]+(compact?39:43);
     const int refresh=compact?34:toolbarWidths[2]+40;
     const bool wrap=width<manual+autoSave+refresh+toolbarWidths[3]+(compact?115:135);
-    toolbarHeight=wrap?91:54;
-    const int systemHeight=systemLink && compact?32:0;
-    const int listTop=toolbarHeight+(compact?5:10)+systemHeight;
+    const int historyTop=wrap?86:49;
+    toolbarHeight=historyTop+26;
+    const int listTop=toolbarHeight+(compact?5:10);
     const int footer=compact?5:51;
     const int scrollbarWidth=14;
     place(Manual,margin,10,manual,button);
@@ -194,9 +208,11 @@ void App::layout() {
         place(id,10,listTop+4+(id-All)*37,side-19,34,!compact);
     place(List,side+margin,listTop,width-side-margin*2-scrollbarWidth,height-listTop-footer);
     place(Scrollbar,width-margin-scrollbarWidth,listTop,scrollbarWidth,height-listTop-footer);
-    const int systemWidth=toolbarWidths[4]+43;
-    place(SystemSettings,width-systemWidth-margin,compact?toolbarHeight+4:height-27,systemWidth,25,systemLink);
-    place(Status,margin,compact?listTop:height-23,width-(systemLink&&!compact?systemWidth+33:margin*2),
+    const int systemWidth=toolbarWidths[4]+20;
+    const int indicatorWidth=std::min(222,width-2*margin-systemWidth-12);
+    place(HistoryIndicator,margin+3,historyTop,indicatorWidth,22);
+    place(SystemSettings,margin+indicatorWidth+9,historyTop,systemWidth,22,historyState==HistoryState::Disabled);
+    place(Status,margin,compact?listTop:height-23,width-margin*2,
           compact?26:18,GetWindowTextLengthW(status)>0);
     batch.apply();
     const auto row=rowHeight();
@@ -250,7 +266,7 @@ void App::paintEmpty(HDC dc) {
     LONG top = rect.bottom / 2 - MulDiv(28,dpi,96);
     drawIcon(dc,Glyph::Clipboard,(rect.right-MulDiv(22,dpi,96))/2,top-MulDiv(30,dpi,96),MulDiv(22,dpi,96),palette.muted);
     auto title = sourceStatus==S::HistoryLoading?sourceStatus:
-        query.empty()?(sourceStatus==S::HistorySource?S::CategoryEmpty:sourceStatus):S::NoMatches;
+        (query.empty() || showingCurrent)?(sourceStatus==S::HistorySource?S::CategoryEmpty:sourceStatus):S::NoMatches;
     putText(dc,tr(title),{4,top,rect.right-4,top+MulDiv(35,dpi,96)},
             DT_CENTER|DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS,palette.ink);
     if (!query.empty() && sourceStatus!=S::HistoryLoading) {
@@ -264,7 +280,23 @@ void App::draw(const DRAWITEMSTRUCT& item) {
     const auto px = [this](int value) { return MulDiv(value, dpi, 96); };
     auto dc = item.hDC;
     RECT rect = item.rcItem;
+    if (item.CtlID==HistoryIndicator) {
+        paintHistoryIndicator(item,historyState,palette,font,dpi);
+        return;
+    }
     auto old = SelectObject(dc, font);
+    if (item.CtlID==SystemSettings) {
+        const bool over=(item.itemState&ODS_SELECTED) || hovered(item.hwndItem);
+        fill(dc,rect,palette.back);
+        rounded(dc,rect,px(7),over?palette.hover:palette.paper,palette.border);
+        putText(dc,tr(S::HistoryEnable),rect,DT_CENTER|DT_VCENTER|DT_SINGLELINE,palette.ink);
+        if (item.itemState&ODS_FOCUS) {
+            InflateRect(&rect,-px(3),-px(3));
+            DrawFocusRect(dc,&rect);
+        }
+        SelectObject(dc,old);
+        return;
+    }
     if (item.CtlID != List) {
         const bool side = item.CtlID >= All && item.CtlID <= Recent;
         const bool active = (item.CtlID == Manual && !settings.automatic) ||
@@ -280,7 +312,6 @@ void App::draw(const DRAWITEMSTRUCT& item) {
         case Automatic: glyph = Glyph::Cloud; break;
         case Refresh: glyph = Glyph::Refresh; break;
         case SettingsButton: glyph = Glyph::Settings; break;
-        case SystemSettings: glyph = Glyph::Settings; break;
         case All: glyph = Glyph::Grid; break;
         case Images: glyph = Glyph::Image; break;
         case Text: glyph = Glyph::Text; break;

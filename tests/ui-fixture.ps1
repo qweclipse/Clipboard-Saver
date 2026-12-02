@@ -8,6 +8,7 @@ param(
     [switch]$DwmProfile,
     [switch]$WizardProfile,
     [switch]$UpdateProfile,
+    [switch]$HistoryProfile,
     [switch]$MaintenanceProfile,
     [string]$RestartFrom,
     [string]$Iscc
@@ -317,6 +318,82 @@ $result = [ordered]@{}
 $p = $null
 $main = [IntPtr]::Zero
 try {
+    if ($HistoryProfile) {
+        foreach ($lang in 0,1) {
+            $tag = if ($lang) { 'en-light' } else { 'ru-dark' }
+            $theme = if ($lang) { 1 } else { 2 }
+            $on = if ($lang) { 'Clipboard history enabled' } else { 'История буфера включена' }
+            $off = if ($lang) { 'Clipboard history disabled' } else { 'История буфера отключена' }
+            $unknown = if ($lang) { 'Clipboard history status unknown' } else { 'Состояние истории неизвестно' }
+            $enable = if ($lang) { 'Enable' } else { 'Включить' }
+            @('[ClipboardSaver]','schema=4','setupComplete=0',"uiLanguage=$lang","theme=$theme","logFolder=$logDir","folder=$exportDir") |
+                Set-Content -Encoding Unicode -LiteralPath $ini
+            $p = Start-Process -FilePath $exe -WorkingDirectory $trial -WindowStyle Hidden -PassThru -Environment @{CS_FIXTURE_HISTORY='0'}
+            $main = Main-Window $p
+            $wizard = Wait-For {
+                $child = [FixtureWindow]::Find('ClipboardSaver.Settings',$p.Id)
+                if ([FixtureWindow]::GetDlgItem($child,109) -ne [IntPtr]::Zero) { $child }
+            } 'history in wizard'
+            $wizardStatus = [FixtureWindow]::GetDlgItem($wizard,109)
+            $wizardEnable = [FixtureWindow]::GetDlgItem($wizard,108)
+            Assert-Fixture ([FixtureWindow]::Text($wizardStatus) -eq $off -and
+                [FixtureWindow]::Text($wizardEnable) -eq $enable -and
+                [FixtureWindow]::Visible($wizardEnable)) 'The wizard did not reflect disabled history at startup.'
+            $folderField = [FixtureWindow]::GetDlgItem($wizard,419)
+            $testFolder = [FixtureWindow]::Text($folderField)
+            [FixtureWindow]::SetText($folderField,'C:\ClipboardSaver\Exports')
+            Snapshot $wizard "history-wizard-$tag"
+            [FixtureWindow]::SetText($folderField,$testFolder)
+            Click-Choice $wizard 108
+            [FixtureWindow]::Message($main,0x807D,1) | Out-Null
+            Wait-For { [FixtureWindow]::Text($wizardStatus) -eq $on -and
+                ![FixtureWindow]::Visible($wizardEnable) } 'wizard history restored' | Out-Null
+            Click-Choice $wizard 744
+            Wait-For { [FixtureWindow]::Find('ClipboardSaver.Settings',$p.Id) -eq [IntPtr]::Zero } 'wizard closed' | Out-Null
+            [FixtureWindow]::Message($main,0x8014) | Out-Null
+            $label = [FixtureWindow]::GetDlgItem($main,109)
+            $action = [FixtureWindow]::GetDlgItem($main,108)
+            $list = [FixtureWindow]::GetDlgItem($main,106)
+            Wait-For { [FixtureWindow]::Text($label) -eq $on -and [FixtureWindow]::Message($list,0x18B) -gt 1 } 'history loaded' | Out-Null
+            Snapshot $main "history-main-enabled-$tag"
+            [FixtureWindow]::Message($main,0x807D,2) | Out-Null
+            Assert-Fixture ([FixtureWindow]::Text($label) -eq $off -and [FixtureWindow]::Visible($action) -and
+                [FixtureWindow]::Message($list,0x18B) -eq 1) 'Disabled history did not switch to one current item.'
+            Snapshot $main "history-main-disabled-$tag"
+            $view = View-Row $main 0
+            Ready $main
+            Close-View $main $view
+            Click-Choice $main 108
+            [FixtureWindow]::Message($main,0x8005) | Out-Null
+            Assert-Fixture ([FixtureWindow]::Text($label) -eq $off -and [FixtureWindow]::Visible($action)) 'Compact indicator did not show disabled history.'
+            Snapshot $main "history-compact-disabled-$tag"
+            [FixtureWindow]::Message($main,0x807D,0) | Out-Null
+            Assert-Fixture ([FixtureWindow]::Text($label) -eq $unknown -and ![FixtureWindow]::Visible($action)) 'API failure looked like disabled history.'
+            Snapshot $main "history-compact-unknown-$tag"
+            [FixtureWindow]::Message($main,0x807D,1) | Out-Null
+            Wait-For { [FixtureWindow]::Text($label) -eq $on -and ![FixtureWindow]::Visible($action) -and
+                [FixtureWindow]::Message($list,0x18B) -gt 1 } 'compact history restored' | Out-Null
+            Snapshot $main "history-compact-enabled-$tag"
+            $search = [FixtureWindow]::GetDlgItem($main,103)
+            [FixtureWindow]::SetText($search,'Review notes / next steps')
+            Wait-For { [FixtureWindow]::Message($list,0x18B) -eq 1 } 'search in restored history' | Out-Null
+            [FixtureWindow]::SetText($search,'')
+            Wait-For { [FixtureWindow]::Message($list,0x18B) -gt 1 } 'restored history after clearing search' | Out-Null
+            Stop-Fixture $p $main
+        }
+        $journal = Get-Content -LiteralPath (Join-Path $logDir 'ClipboardSaver.log') -Raw
+        Assert-Fixture ([regex]::Matches($journal,'Fixture requested ms-settings:clipboard').Count -eq 4 -and
+            [regex]::Matches($journal,'Could not determine Windows clipboard history state').Count -eq 2 -and
+            [regex]::Matches($journal,'Windows clipboard history disabled').Count -eq 4) 'Unexpected URI dispatch or duplicate history-state journal entries.'
+        $result.DisabledStartupAndWizard = 'PASS'
+        $result.MainAndCompactTransitionsAndSearch = 'PASS'
+        $result.CurrentItemFallbackAndPreview = 'PASS'
+        $result.LocalizedLightAndDark = 'PASS'
+        $result.SettingsUriAndDeduplicatedLogs = 'PASS'
+        $result.Status = 'PASS'
+        $result | ConvertTo-Json | Tee-Object -FilePath $Report
+        return
+    }
     if ($MaintenanceProfile) {
         if (!$Iscc) { throw 'Provide -Iscc to test maintenance and uninstallation.' }
         . (Join-Path $PSScriptRoot 'maintenance-fixture.ps1')

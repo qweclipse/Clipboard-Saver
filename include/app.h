@@ -29,15 +29,18 @@ inline constexpr UINT resourceIcon = 100;
 
 inline constexpr UINT styledScroll=WM_APP+31;
 inline constexpr UINT historyOpen=WM_APP+32;
-inline constexpr UINT setupAction=WM_APP+33;
+inline constexpr UINT setupAction=WM_APP+33, historyStateChanged=WM_APP+36;
 bool settingsInput(HWND settings,const MSG& msg);
 
 enum Control {
-    Manual = 101, Automatic, SearchBox, Refresh, SettingsButton, List, Status, SystemSettings,
+    Manual = 101, Automatic, SearchBox, Refresh, SettingsButton, List, Status, SystemSettings, HistoryIndicator,
     All = 120, Images, Text, Favorites, Recent,
     Save = 150, SaveAs, Reveal, Copy, Favorite, Remove, SaveOther, SaveAsOther, ViewItem, CopyAndPaste,
     TrayOpen = 170, TrayCompact, TrayPause, TrayFolder, TrayExit, TrayToggle, TrayUpdates, Scrollbar = 180
 };
+
+enum class HistoryState { Unknown, Enabled, Disabled };
+S historyStateLabel(HistoryState state);
 
 struct Palette {
     COLORREF back, paper, ink, muted, border, accent, selected, accentText;
@@ -49,6 +52,7 @@ enum class Glyph { Clipboard, Cloud, Refresh, Search, Settings, Grid, Image, Tex
 void putText(HDC dc, std::wstring_view value, RECT bounds, UINT flags, COLORREF color);
 void fill(HDC dc, RECT bounds, COLORREF color);
 void rounded(HDC dc, RECT bounds, int radius, COLORREF brush, COLORREF pen);
+void paintHistoryIndicator(const DRAWITEMSTRUCT& item, HistoryState state, const Palette& palette, HFONT font, UINT dpi);
 void drawIcon(HDC dc, Glyph glyph, int x, int y, int size, COLORREF color);
 HBITMAP iconBitmap(Glyph glyph,int size,COLORREF color);
 int measureText(HFONT font, std::wstring_view value);
@@ -103,8 +107,10 @@ class App {
     struct PendingPaste { PasteTarget target; DWORD sequence{}; ULONGLONG deadline{}; } pasteJob;
     HWINEVENTHOOK pasteWatch{};
     HICON icon{};
-    bool compact{}, trayAdded{}, paused{}, historyDirty{}, listing{}, menuOpen{}, quitting{}, systemLink{};
+    bool compact{}, trayAdded{}, paused{}, historyDirty{}, listing{}, menuOpen{}, quitting{}, showingCurrent{};
     bool historyAvailable = false;
+    HistoryState historyState=HistoryState::Unknown;
+    bool historyStateChecked{};
     bool memoryWarning{}, portableFallback{}, settingsReadable=true;
     int category = All;
     std::atomic_uint viewVersion{};
@@ -114,6 +120,7 @@ class App {
 #ifdef CS_UI_FIXTURE
     static constexpr DWORD fixtureClipboardSequence=394;
     bool fixtureHotkeys{};
+    HistoryState fixtureHistoryState=HistoryState::Enabled;
     unsigned fixtureCopies{},fixturePastes{},fixtureMenus{};
 #endif
     winrt::event_token historySubscription{}, enabledSubscription{};
@@ -227,6 +234,9 @@ public:
     void recordShortcut(bool active);
     bool background() const { return !IsWindowVisible(window); }
     bool isPaused() const { return paused; }
+    HistoryState clipboardHistoryState() const { return historyState; }
+    bool checkHistoryState();
+    void openHistorySettings(HWND owner);
     std::wstring diagnosticInfo() const;
     bool copyDiagnostics(HWND owner);
     void checkUpdates();
