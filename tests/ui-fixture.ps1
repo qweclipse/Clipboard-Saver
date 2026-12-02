@@ -7,7 +7,10 @@ param(
     [switch]$CompactProfile,
     [switch]$DwmProfile,
     [switch]$WizardProfile,
-    [switch]$UpdateProfile
+    [switch]$UpdateProfile,
+    [switch]$MaintenanceProfile,
+    [string]$RestartFrom,
+    [string]$Iscc
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
@@ -314,6 +317,18 @@ $result = [ordered]@{}
 $p = $null
 $main = [IntPtr]::Zero
 try {
+    if ($MaintenanceProfile) {
+        if (!$Iscc) { throw 'Provide -Iscc to test maintenance and uninstallation.' }
+        . (Join-Path $PSScriptRoot 'maintenance-fixture.ps1')
+        $result | ConvertTo-Json -Depth 5 | Tee-Object -FilePath $Report
+        return
+    }
+    if ($RestartFrom) {
+        if (!$Iscc) { throw 'Provide -Iscc to test an installer-driven restart.' }
+        . (Join-Path $PSScriptRoot 'update-restart-fixture.ps1')
+        $result | ConvertTo-Json -Depth 5 | Tee-Object -FilePath $Report
+        return
+    }
     if ($UpdateProfile) {
         $p = Start-Fixture 1 2
         $main = Main-Window $p
@@ -333,7 +348,7 @@ try {
         $p.Refresh()
         $result.CheckCpuMs = $p.TotalProcessorTime.TotalMilliseconds-$cpu
         $result.AfterCheck = Sample $p
-        Assert-Fixture ([FixtureWindow]::Text($status) -match 'v1\.2\.3') 'The official baseline metadata was not displayed.'
+        Assert-Fixture ([FixtureWindow]::Text($status) -match '(?m)^Latest version  v?\d+\.\d+\.\d+') 'Official release metadata was not displayed.'
         $result.Status = 'PASS'
         $result | ConvertTo-Json -Depth 5 | Tee-Object -FilePath $Report
         return

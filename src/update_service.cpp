@@ -150,12 +150,6 @@ bool verifySigner(const fs::path& path) {
     WinVerifyTrust(nullptr,&action,&data);
     return valid;
 }
-fs::path downloads() {
-    PWSTR path{};
-    if (FAILED(SHGetKnownFolderPath(FOLDERID_Downloads,0,nullptr,&path))) throw Failure{UpdateStatus::Storage};
-    auto release=std::unique_ptr<wchar_t,decltype(&CoTaskMemFree)>(path,CoTaskMemFree);
-    return fs::path(path)/L"ClipboardSaver";
-}
 const ReleaseAsset& official(const UpdateReport& report,std::wstring_view installed) {
     if (!report.release.asset || !newerVersion(report.release.tag,installed) || !*CS_UPDATE_REPOSITORY)
         throw Failure{UpdateStatus::NoAsset};
@@ -278,7 +272,7 @@ UpdateReport fetchAsset(UpdateReport report,std::stop_token stop,
         if (stop.stop_requested()) throw Failure{UpdateStatus::Cancelled};
         const auto& asset=official(report,installedVersion);
         const bool zip=asset.name.ends_with(L".zip");
-        const auto dir=folder.empty()?downloads():folder;
+        const auto dir=folder.empty()?updateDownloadFolder():folder;
         ensureLocalDirectory(dir);
         const auto prefix=L"ClipboardSaver-"+report.release.tag;
         const auto suffix=zip?L"-Portable-x64.zip":L"-Setup-x64.exe";
@@ -302,7 +296,7 @@ UpdateReport fetchAsset(UpdateReport report,std::stop_token stop,
         if (FAILED(CoCreateGuid(&unique))) throw Failure{UpdateStatus::Storage};
         wchar_t id[40]{};
         StringFromGUID2(unique,id,40);
-        temp=dir/(std::wstring(id)+(zip?L".part":L".part.exe"));
+        temp=dir/(L".ClipboardSaver-"+std::wstring(id)+(zip?L".part":L".part.exe"));
         {
             Handle file(CreateFileW(temp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr));
             DWORD wrote=0;
@@ -344,7 +338,7 @@ UpdateReport verifyDownloaded(UpdateReport report,std::stop_token stop,const fs:
     try {
         if (stop.stop_requested()) throw Failure{UpdateStatus::Cancelled};
         const auto& asset=official(report,installedVersion);
-        const auto dir=(folder.empty()?downloads():folder).lexically_normal();
+        const auto dir=(folder.empty()?updateDownloadFolder():folder).lexically_normal();
         ensureLocalDirectory(dir);
         const auto filename=report.file.filename().native();
         if (report.file.parent_path().lexically_normal()!=dir ||

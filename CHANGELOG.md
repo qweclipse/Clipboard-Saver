@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.1
+
+- Installed updates confirm both versions, finish pending exports and save settings before closing. Inno Setup starts the verified new version and the Updates page reports success. If setup ends early after shutdown, it reopens the previous version when it is still installed.
+- Settings includes a Maintenance page for clearing thumbnails and stale temporary files, restoring default preferences and choosing an uninstall mode. Complete uninstall removes known profile files and journals after explicit confirmation. Both modes keep saved PNG and TXT files.
+
 ## 1.3.0
 
 - Capture clipboard snapshots separately from file export so an item already acquired survives subsequent copies. Retry temporarily unavailable data, honor Windows privacy markers and bound the save queue.

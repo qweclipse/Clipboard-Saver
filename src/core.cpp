@@ -18,6 +18,7 @@ fs::path known(REFKNOWNFOLDERID id) {
 }
 constexpr wchar_t section[] = L"ClipboardSaver";
 constexpr wchar_t runPath[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+constexpr wchar_t isolatedRunPath[] = L"Software\\ClipboardSaver\\InstallerQA\\Run";
 constexpr wchar_t runValue[] = L"ClipboardSaver";
 
 bool putAll(HANDLE file, const void* data, size_t size) {
@@ -196,6 +197,7 @@ fs::path settingsPath(bool* portableFallback) {
 }
 
 fs::path localAppFolder() { return known(FOLDERID_LocalAppData) / L"ClipboardSaver"; }
+fs::path updateDownloadFolder() { return known(FOLDERID_Downloads) / L"ClipboardSaver"; }
 
 #define CS_BOOL_FIELDS(X) X(automatic) X(images) X(text) X(notice) X(successNotice) X(autorun) X(startTray) X(closeTray) \
     X(clickCopy) X(closeAfterCopy) X(dismissOnBlur) X(replaceWinV) X(copyTime) X(clearCache) X(logging) \
@@ -294,18 +296,25 @@ void Settings::save(const fs::path& path) const {
     writeUnicode(path, ini);
 }
 
-bool autorunEnabled() {
-    DWORD type{}, bytes{};
-    return RegGetValueW(HKEY_CURRENT_USER, runPath, runValue, RRF_RT_REG_SZ, &type, nullptr, &bytes) == ERROR_SUCCESS;
+bool autorunEnabled(bool isolated) {
+    const auto path=isolated?isolatedRunPath:runPath;
+    const auto expected=L"\""+modulePath()+L"\" --startup";
+    std::wstring command(expected.size()+1,L'\0');
+    DWORD bytes=static_cast<DWORD>(command.size()*sizeof(wchar_t));
+    return RegGetValueW(HKEY_CURRENT_USER,path,runValue,RRF_RT_REG_SZ,nullptr,command.data(),&bytes)==ERROR_SUCCESS &&
+        CompareStringOrdinal(command.c_str(),-1,expected.c_str(),-1,TRUE)==CSTR_EQUAL;
 }
-void setAutorun(bool enabled) {
+void setAutorun(bool enabled,bool isolated) {
+    const auto path=isolated?isolatedRunPath:runPath;
     if (!enabled) {
-        LSTATUS result = RegDeleteKeyValueW(HKEY_CURRENT_USER, runPath, runValue);
-        if (result != ERROR_SUCCESS && result != ERROR_FILE_NOT_FOUND) fail(tr(S::DisableAutorun), result);
+        if (!autorunEnabled(isolated)) return;
+        LSTATUS result = RegDeleteKeyValueW(HKEY_CURRENT_USER, path, runValue);
+        if (result != ERROR_SUCCESS && result != ERROR_FILE_NOT_FOUND && result != ERROR_PATH_NOT_FOUND)
+            fail(tr(S::DisableAutorun), result);
         return;
     }
-    auto command = L"\"" + modulePath() + L"\" --startup";
-    LSTATUS result = RegSetKeyValueW(HKEY_CURRENT_USER, runPath, runValue, REG_SZ, command.c_str(),
+    const auto command=L"\""+modulePath()+L"\" --startup";
+    LSTATUS result = RegSetKeyValueW(HKEY_CURRENT_USER, path, runValue, REG_SZ, command.c_str(),
                                     static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t)));
     if (result != ERROR_SUCCESS) fail(tr(S::EnableAutorun), result);
 }

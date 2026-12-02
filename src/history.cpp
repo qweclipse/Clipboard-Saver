@@ -316,9 +316,13 @@ void App::requestPreviews() {
         if (!row.requested) break;
     }
 }
+size_t App::cacheBytes() const {
+    size_t bytes=0;
+    for (const auto& row:rows) if (row.preview) bytes+=row.preview->pixels.size();
+    return bytes;
+}
 bool App::trimCache(size_t bytesNeeded) {
-    size_t total = 0, max = static_cast<size_t>(settings.cache) << 20;
-    for (const auto& row : rows) if (row.preview) total += row.preview->pixels.size();
+    size_t total=cacheBytes(),max=static_cast<size_t>(settings.cache)<<20;
     PROCESS_MEMORY_COUNTERS_EX memory{sizeof memory};
     if (settings.memory && GetProcessMemoryInfo(GetCurrentProcess(),
         reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory), sizeof memory)) {

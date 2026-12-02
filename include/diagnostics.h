@@ -9,7 +9,7 @@ using LogDispatch = std::function<bool(std::function<void()>)>;
 inline constexpr unsigned logFiles = 5;
 inline constexpr unsigned logFileLimit = 2u << 20;
 void attachJournal(LogDispatch sink);
-void configureJournal(const Settings& value);
+void configureJournal(const Settings& value,const fs::path& isolatedFolder={});
 void journalEvent(LogLevel level, const char* component, const char* event, DWORD code = 0,
                   std::optional<unsigned> durationMs = {}) noexcept;
 std::wstring windowsBuild();

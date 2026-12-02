@@ -144,9 +144,10 @@ fs::path defaultLogFolder() {
     }
     return directory / L"logs";
 }
-void configureJournal(const Settings& value) {
-    auto fallback = localAppFolder() / L"logs";
-    auto root = value.logFolder.empty() ? defaultLogFolder() : value.logFolder.lexically_normal();
+void configureJournal(const Settings& value,const fs::path& isolatedFolder) {
+    auto fallback=isolatedFolder.empty()?localAppFolder()/L"logs":isolatedFolder;
+    auto root=value.logFolder.lexically_normal();
+    if (root.empty()) root=isolatedFolder.empty()?defaultLogFolder():isolatedFolder;
     auto& state = journal();
     std::scoped_lock lock(state.stateLock);
     ++state.generation;

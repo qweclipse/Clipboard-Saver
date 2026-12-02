@@ -82,9 +82,10 @@ struct Settings {
     void save(const fs::path& path) const;
 };
 fs::path settingsPath(bool* portableFallback = nullptr);
+fs::path updateDownloadFolder();
 fs::path localAppFolder();
-void setAutorun(bool enabled);
-bool autorunEnabled();
+void setAutorun(bool enabled,bool isolated=false);
+bool autorunEnabled(bool isolated=false);
 
 enum class Kind { Text, Image };
 fs::path exportPath(const Settings& settings, SYSTEMTIME time, Kind kind, unsigned serial);

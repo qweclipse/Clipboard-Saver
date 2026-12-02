@@ -2,6 +2,7 @@
 param(
     [string]$BuildDirectory = 'build/release',
     [string]$Iscc,
+    [string]$OutputDirectory = 'dist',
     [switch]$UseExistingBuild
 )
 $ErrorActionPreference = 'Stop'
@@ -42,7 +43,7 @@ try {
         $hash = Get-FileHash -LiteralPath (Join-Path $stage $_) -Algorithm SHA256
         "$($hash.Hash.ToLowerInvariant())  $_"
     } | Set-Content -LiteralPath (Join-Path $stage SHA256SUMS.txt) -Encoding ascii
-    $dist = New-Item -ItemType Directory -Path dist -Force
+    $dist = New-Item -ItemType Directory -Path $OutputDirectory -Force
     foreach ($file in ($artifacts + 'SHA256SUMS.txt')) {
         Move-Item -LiteralPath (Join-Path $stage $file) -Destination (Join-Path $dist $file) -Force
     }

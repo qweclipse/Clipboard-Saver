@@ -44,6 +44,14 @@ std::wstring mutexName() {
     return L"Local\\ClipboardSaver." + std::wstring(sid);
 #endif
 }
+bool processMatches(HANDLE process,const wchar_t* expected) {
+    std::wstring path(32768,L'\0');
+    DWORD size=static_cast<DWORD>(path.size());
+    if (!QueryFullProcessImageNameW(process,0,path.data(),&size)) return false;
+    path.resize(size);
+    const auto target=fs::path(expected).lexically_normal();
+    return target.is_absolute() && CompareStringOrdinal(path.c_str(),-1,target.c_str(),-1,TRUE)==CSTR_EQUAL;
+}
 }
 
 LRESULT CALLBACK App::keyboardProc(int code, WPARAM message, LPARAM data) {
@@ -117,6 +125,11 @@ bool App::applied(const Settings& value,std::wstring& error) {
     bool changed[KeyCount]{};
     HHOOK newHook{};
     bool runChanged = false;
+#ifdef CS_UI_FIXTURE
+    const bool isolated=config.parent_path().filename()==L"QaConfig";
+#else
+    constexpr bool isolated=false;
+#endif
     try {
         rejectRemote(value.folder);
         if (!value.logFolder.empty()) rejectRemote(value.logFolder);
@@ -171,17 +184,21 @@ bool App::applied(const Settings& value,std::wstring& error) {
                 throw Error(tr(S::WinVUnavailable));
             }
         }
-        if (old.autorun != value.autorun) {
-            setAutorun(value.autorun);
-            runChanged = true;
-        }
         #endif
+        if (old.autorun!=value.autorun
+#ifdef CS_UI_FIXTURE
+            && isolated
+#endif
+        ) {
+            setAutorun(value.autorun,isolated);
+            runChanged=true;
+        }
         value.save(config);
     } catch (...) {
         journalEvent(LogLevel::Warn, "Settings", "Settings were not applied");
         error = errorText();
         if (runChanged) {
-            try { setAutorun(old.autorun); } catch (...) { error += tr(S::AutorunRollbackFailed); }
+            try { setAutorun(old.autorun,isolated); } catch (...) { error += tr(S::AutorunRollbackFailed); }
         }
         if (newHook) UnhookWindowsHookEx(newHook);
         for (int i : {OpenKey, QuickKey, PauseKey}) if (changed[i]) {
@@ -201,6 +218,7 @@ bool App::applied(const Settings& value,std::wstring& error) {
     observed=clipboardMoment();
     if (old.automatic != value.automatic) paused = false;
     settings = value;
+    settingsReadable=true;
     cancelChoice();
     cancelPaste();
     if (compact && settings.lockCompactSize!=old.lockCompactSize) {
@@ -212,7 +230,7 @@ bool App::applied(const Settings& value,std::wstring& error) {
     if (old.schema<Settings::currentSchema) journalEvent(LogLevel::Info,"ConfigurationMigration","Settings saved in the current format");
     closeHover();
     if (old.logging != value.logging || old.logLevel != value.logLevel || old.logFolder != value.logFolder)
-        configureJournal(settings);
+        configureAppJournal();
     journalEvent(LogLevel::Debug, "Settings", "Configuration applied");
     if (old.replaceWinV != value.replaceWinV) {
         if (value.replaceWinV) journalEvent(LogLevel::Info, "Hotkey", "Win+V replacement enabled");
@@ -270,29 +288,31 @@ void App::initialize() {
     dpi = GetDpiForWindow(window);
 
 #ifdef CS_UI_FIXTURE
-    config = fs::path(modulePath()).parent_path() / L"ClipboardSaver.ini";
+    const auto fixtureFolder=fs::path(modulePath()).parent_path();
+    config=(fs::is_regular_file(fixtureFolder/L"installed.flag")?fixtureFolder/L"QaConfig":fixtureFolder)/L"ClipboardSaver.ini";
 #else
     config = settingsPath(&portableFallback);
 #endif
-    bool configOk = true;
     try { settings = Settings::load(config); }
-    catch (...) { settings = Settings::defaults(); configOk = false; }
-    #ifndef CS_UI_FIXTURE
+    catch (...) { settings = Settings::defaults(); settingsReadable=false; }
+#ifdef CS_UI_FIXTURE
+    if (config.parent_path().filename()==L"QaConfig") settings.autorun=autorunEnabled(true);
+#else
     settings.autorun = autorunEnabled();
-    #endif
+#endif
     setLanguage(static_cast<Language>(settings.uiLanguage));
     worker = std::make_unique<Worker>(window, config.parent_path() / L"SavedIndex.tsv");
     attachJournal([sink = worker.get()](std::function<void()> write) {
         return sink->enqueue(Worker::Journal, [write = std::move(write)](FileSaver&, const Worker::Sink&) { write(); });
     });
-    configureJournal(settings);
+    configureAppJournal();
     journalEvent(LogLevel::Info, "Application", "Clipboard Saver " CS_VERSION " started");
-    if (configOk && settings.schema<Settings::currentSchema && fs::is_regular_file(config))
+    if (settingsReadable && settings.schema<Settings::currentSchema && fs::is_regular_file(config))
         journalEvent(LogLevel::Info,"ConfigurationMigration","Legacy configuration loaded; new defaults are available");
     const auto os = utf8(windowsBuild());
     journalEvent(LogLevel::Info, "Platform", "Windows build and architecture checked");
     journalEvent(LogLevel::Info, "Platform", os.c_str());
-    if (configOk) journalEvent(LogLevel::Info, "Settings", "Configuration loaded");
+    if (settingsReadable) journalEvent(LogLevel::Info, "Settings", "Configuration loaded");
     else journalEvent(LogLevel::Warn, "Settings", "Configuration unavailable; defaults loaded");
     if (language() == Language::English) journalEvent(LogLevel::Info, "Localization", "Language: en-US");
     else journalEvent(LogLevel::Info, "Localization", "Language: ru-RU");
@@ -365,6 +385,13 @@ void App::localize() {
     SendMessageW(edit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(tr(S::Search)));
     rebuildList();
     layout();
+}
+void App::configureAppJournal() {
+#ifdef CS_UI_FIXTURE
+    configureJournal(settings,config.parent_path()/L"logs");
+#else
+    configureJournal(settings);
+#endif
 }
 void App::teardown() {
     quitting = true;
@@ -815,6 +842,7 @@ LRESULT CALLBACK App::windowProc(HWND window, UINT message, WPARAM w, LPARAM l) 
 }
 LRESULT App::dispatch(UINT message, WPARAM w, LPARAM l) {
 #ifdef CS_UI_FIXTURE
+    if (message==WM_APP+119) return loadFixtureUpdate(w!=0);
     if (message==WM_APP+118 && w<5) {
         LARGE_INTEGER frequency{};
         QueryPerformanceFrequency(&frequency);
@@ -839,6 +867,13 @@ LRESULT App::dispatch(UINT message, WPARAM w, LPARAM l) {
             GetLocalTime(&stamp.time);
             worker->saveAuto(settings,std::move(stamp),Payload{Kind::Text,L"Automatic synthetic export",{},false});
             return 0;
+        }
+        if (w==6) {
+            const auto event=L"Local\\ClipboardSaver.UiFixture.Save."+std::to_wstring(GetCurrentProcessId());
+            auto gate=std::make_shared<Handle>(OpenEventW(SYNCHRONIZE,FALSE,event.c_str()));
+            return *gate && worker->enqueue(Worker::User,[gate](FileSaver&,const Worker::Sink&) {
+                WaitForSingleObject(gate->value,30000);
+            });
         }
     }
     if (message==WM_APP+115) {
@@ -1053,6 +1088,18 @@ LRESULT App::dispatch(UINT message, WPARAM w, LPARAM l) {
         refreshHistory();
         return 0;
     case stopForInstall: DestroyWindow(window); return 0;
+    case prepareUpdateStop:
+        try {
+            if (!settingsReadable) throw Error(tr(S::UpdateSettingsSaveFailed));
+            settings.save(config);
+            journalEvent(LogLevel::Info,"Updates","Settings saved before installer requested shutdown");
+            return PostMessageW(window,stopForInstall,0,0)?1:2;
+        } catch (...) {
+            journalEvent(LogLevel::Error,"Updates","Update stopped because settings could not be saved");
+            setStatus(tr(S::UpdateSettingsSaveFailed));
+            return 2;
+        }
+    case updateRestartReady: return updateRestart==UpdateRestart::Succeeded?1:0;
     case previewLeave: leavePreview(); return 0;
     case trayGone: if (tray==reinterpret_cast<HWND>(w)) tray=nullptr; return 0;
     case updateReady: onUpdateReady(); return 0;
@@ -1063,6 +1110,7 @@ LRESULT App::dispatch(UINT message, WPARAM w, LPARAM l) {
     case WM_CLIPBOARDUPDATE: clipboardEvent(clipboardMoment()); return 0;
     case WM_TIMER:
         KillTimer(window, w);
+        if (w == updateInstallerTimer) pollUpdateInstaller();
         if (w == historyTimer) refreshHistory();
         if (w == viewTimer) requestPreviews();
         if (w == scrollTimer) scrollFrame();
@@ -1144,7 +1192,7 @@ LRESULT App::dispatch(UINT message, WPARAM w, LPARAM l) {
     }
     return DefWindowProcW(window,message,w,l);
 }
-int App::run(bool startup) {
+int App::run(bool startup,UpdateRestart restart) {
     WNDCLASSW cls{};
     cls.lpfnWndProc = windowProc;
     cls.hInstance = GetModuleHandleW(nullptr);
@@ -1161,6 +1209,16 @@ int App::run(bool startup) {
         WS_CLIPCHILDREN | WS_CLIPSIBLINGS, CW_USEDEFAULT, CW_USEDEFAULT, MulDiv(706, screenDpi, 96),
         MulDiv(687, screenDpi, 96), nullptr, nullptr, cls.hInstance, this);
     if (!created) { BufferedPaintUnInit(); return 1; }
+    if (restart!=UpdateRestart::None) {
+        updateRestart=restart;
+        if (!settings.setupComplete) {
+            settings.setupComplete=true;
+            try { if (settingsReadable) settings.save(config); }
+            catch (...) { journalEvent(LogLevel::Error,"Updates","Could not persist the setup completion marker"); }
+        }
+        journalEvent(LogLevel::Info,"Updates",restart==UpdateRestart::Succeeded?
+            "Updated executable version confirmed after restart":"Previous executable restarted after incomplete update");
+    }
     SetWindowPos(window,nullptr,0,0,MulDiv(settings.mainWidth,dpi,96),MulDiv(settings.mainHeight,dpi,96),
                  SWP_NOMOVE|SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOCOPYBITS);
     if (!settings.setupComplete && !startup) openSetup();
@@ -1187,7 +1245,7 @@ int App::run(bool startup) {
         }
         if (settingsWindow && msg.message == WM_KEYDOWN && (msg.wParam == VK_PRIOR || msg.wParam == VK_NEXT) &&
             (msg.hwnd == settingsWindow || (IsChild(settingsWindow,msg.hwnd) &&
-             GetDlgCtrlID(msg.hwnd) >= 500 && GetDlgCtrlID(msg.hwnd) <= 508))) {
+             GetDlgCtrlID(msg.hwnd) >= 500 && GetDlgCtrlID(msg.hwnd) <= 509))) {
             SendMessageW(settingsWindow,WM_VSCROLL,msg.wParam == VK_PRIOR ? SB_PAGEUP : SB_PAGEDOWN,0);
             continue;
         }
@@ -1211,15 +1269,38 @@ int App::run(bool startup) {
 }
 }
 
-int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR commandLine, int) {
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     try {
         const auto name = cs::mutexName();
         cs::Handle instance(CreateMutexW(nullptr, FALSE, name.c_str()));
         auto status = GetLastError();
         if (!instance) cs::fail(cs::tr(cs::S::CreateInstance), status);
-        bool startup = std::wstring_view(commandLine) == L"--startup";
-        bool shutdown = std::wstring_view(commandLine) == L"--shutdown";
+        int count{};
+        auto args=std::unique_ptr<LPWSTR,decltype(&LocalFree)>(CommandLineToArgvW(GetCommandLineW(),&count),LocalFree);
+        const auto arguments=args.get();
+        const std::wstring_view command=count>1?arguments[1]:L"";
+        const bool startup=command==L"--startup" && count==2;
+        const bool shutdown=command==L"--shutdown" && (count==2 || count==3);
+        if (command==L"--clean-temporary" && count==2) {
+            if (status==ERROR_ALREADY_EXISTS) return 2;
+            const auto directory=cs::fs::path(cs::modulePath()).parent_path();
+            if (!cs::fs::is_regular_file(directory/L"installed.flag")) return 2;
+#ifdef CS_UI_FIXTURE
+            const auto profile=directory/L"QaConfig"/L"ClipboardSaver.ini";
+#else
+            const auto profile=cs::settingsPath();
+#endif
+            cs::cleanTemporaryFiles(cs::Settings::load(profile),profile,false);
+            return 0;
+        }
+        cs::UpdateRestart restart=cs::UpdateRestart::None;
+        if (command==L"--updated" || command==L"--update-recovered") {
+            if (count!=3 || arguments[2]!=std::wstring_view(cs::version) ||
+                !cs::fs::is_regular_file(cs::fs::path(cs::modulePath()).parent_path()/L"installed.flag")) return 2;
+            restart=command==L"--updated"?cs::UpdateRestart::Succeeded:cs::UpdateRestart::Recovered;
+        }
         if (status == ERROR_ALREADY_EXISTS) {
+            if (restart!=cs::UpdateRestart::None) return 2;
             if (!startup) {
                 HWND window{};
                 for (unsigned attempt = 0; !window && attempt < 50; ++attempt) {
@@ -1230,24 +1311,28 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR commandLine, int) {
                     DWORD pid{};
                     GetWindowThreadProcessId(window, &pid);
                     if (shutdown) {
-                        cs::Handle running(OpenProcess(SYNCHRONIZE,FALSE,pid));
-                        if (!running || !PostMessageW(window,cs::stopForInstall,0,0)) return 2;
-                        return WaitForSingleObject(running.value,18000)==WAIT_OBJECT_0 ? 0 : 2;
+                        cs::Handle running(OpenProcess(SYNCHRONIZE|(count==3?PROCESS_QUERY_LIMITED_INFORMATION:0),FALSE,pid));
+                        if (!running || (count==3 && !cs::processMatches(running.value,arguments[2]))) return 2;
+                        DWORD_PTR reply{};
+                        if (!SendMessageTimeoutW(window,cs::prepareUpdateStop,0,0,SMTO_ABORTIFHUNG|SMTO_BLOCK,5000,&reply) ||
+                            reply==2 || (!reply && !PostMessageW(window,cs::stopForInstall,0,0))) return 2;
+                        return WaitForSingleObject(running.value,60000)==WAIT_OBJECT_0 ? 0 : 2;
                     }
                     AllowSetForegroundWindow(pid);
                     PostMessageW(window, cs::openExisting, 0, 0);
                 }
             }
-            return 0;
+            return shutdown?2:0;
         }
         if (shutdown) return 0;
+        args.reset();
         winrt::init_apartment(winrt::apartment_type::single_threaded);
         INITCOMMONCONTROLSEX common{sizeof common, ICC_STANDARD_CLASSES | ICC_WIN95_CLASSES};
         InitCommonControlsEx(&common);
         int result{};
         {
             cs::App app;
-            result = app.run(startup);
+            result = app.run(startup,restart);
         }
         winrt::uninit_apartment();
         return result;

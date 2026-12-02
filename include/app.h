@@ -22,7 +22,9 @@ inline constexpr UINT historyTimer = 1;
 inline constexpr UINT viewTimer = 2;
 inline constexpr UINT historyTimeout = 4;
 inline constexpr UINT scrollTimer = 5, hoverTimer = 6, closeTimer = 7, copyTimer = 8, pasteTimer = 9, compactNoticeTimer=10;
+inline constexpr UINT updateInstallerTimer=11;
 inline constexpr UINT stopForInstall = WM_APP+25, previewLeave = WM_APP+26, updateReady = WM_APP+27, trayGone = WM_APP+28;
+inline constexpr UINT updateRestartReady=WM_APP+34, prepareUpdateStop=WM_APP+35;
 inline constexpr UINT resourceIcon = 100;
 
 inline constexpr UINT styledScroll=WM_APP+31;
@@ -77,6 +79,8 @@ struct PasteTarget {
     static PasteTarget capture(HWND hwnd);
 };
 RECT fitWindow(RECT area,POINT position,int width,int height);
+fs::path installedUninstaller();
+unsigned cleanTemporaryFiles(const Settings& settings,const fs::path& config,bool staleOnly);
 
 struct Row {
     Item item;
@@ -101,7 +105,7 @@ class App {
     HICON icon{};
     bool compact{}, trayAdded{}, paused{}, historyDirty{}, listing{}, menuOpen{}, quitting{}, systemLink{};
     bool historyAvailable = false;
-    bool memoryWarning{}, portableFallback{};
+    bool memoryWarning{}, portableFallback{}, settingsReadable=true;
     int category = All;
     std::atomic_uint viewVersion{};
     ClipboardMoment observed{};
@@ -137,6 +141,11 @@ class App {
     std::wstring pendingClick;
     std::atomic_uint previewEpoch{};
     std::unique_ptr<Updates> updates;
+    UpdateRestart updateRestart=UpdateRestart::None;
+#ifdef CS_UI_FIXTURE
+    std::optional<bool> fixtureUpdateConsent;
+    bool loadFixtureUpdate(bool confirm);
+#endif
 
     static LRESULT CALLBACK windowProc(HWND, UINT, WPARAM, LPARAM);
     static LRESULT CALLBACK listProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
@@ -144,7 +153,9 @@ class App {
     static LRESULT CALLBACK keyboardProc(int, WPARAM, LPARAM);
     LRESULT dispatch(UINT, WPARAM, LPARAM);
     void initialize();
+    void configureAppJournal();
     void teardown();
+    void pollUpdateInstaller();
     void updateTheme();
     void layout();
     void draw(const DRAWITEMSTRUCT&);
@@ -229,10 +240,14 @@ public:
     void openRelease();
     std::wstring updateText() const;
     bool updateRunning() const;
+    size_t cacheBytes() const;
+    size_t clearCache();
+    bool resetSettings(std::wstring& error);
+    bool updateCancellable() const;
     bool updateConfigured() const;
     bool releaseAvailable() const;
     bool downloadAvailable() const;
-    int run(bool startup);
+    int run(bool startup,UpdateRestart restart);
 };
 
 HWND createSettings(HWND owner,App& app,bool wizard=false);

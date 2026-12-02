@@ -31,7 +31,7 @@ target_link_libraries(ClipboardCore PUBLIC windowscodecs shlwapi shell32 ole32 u
 
 set(APP_SOURCES src/main.cpp src/ui.cpp src/ui_widgets.cpp src/history.cpp src/settings.cpp src/worker.cpp src/autosave.cpp
   src/paste.cpp src/geometry.cpp src/viewer.cpp src/preview_actions.cpp src/scroll.cpp src/icons.cpp src/tray.cpp src/updates.cpp
-  src/update_service.cpp resources/app.rc)
+  src/update_service.cpp src/maintenance.cpp resources/app.rc)
 function(configure_app target)
   target_link_libraries(${target} PRIVATE ClipboardCore windowsapp comctl32 dwmapi shcore uxtheme gdiplus
     msimg32 winhttp wintrust crypt32 delayimp)

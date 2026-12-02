@@ -17,7 +17,8 @@ struct ReleaseInfo {
 };
 enum class UpdateStatus { NotConfigured, Ready, Checking, Current, Available, NoRelease, NoAsset, Downloading,
                           Downloaded, Cancelled, NetworkError, RateLimited, Invalid, Checksum, Signature, Storage,
-                          ReusePackage, RedownloadPackage, VerifyingPackage, OpenPackage };
+                          ReusePackage, RedownloadPackage, VerifyingPackage, OpenPackage, Installing, InstallerStopped };
+enum class UpdateRestart { None, Succeeded, Recovered };
 struct UpdateReport {
     UpdateStatus status=UpdateStatus::Ready;
     ReleaseInfo release;
@@ -40,6 +41,7 @@ struct Updates {
     std::jthread request;
     std::optional<UpdateReport> completed;
     UpdateReport current;
+    Handle installer;
     std::atomic_uint progress{};
     explicit Updates(bool configured) { if (!configured) current.status=UpdateStatus::NotConfigured; }
 };

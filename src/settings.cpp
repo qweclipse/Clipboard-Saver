@@ -14,13 +14,14 @@ enum Id {
     LanguageBox = 445, Logging, LogLevelBox, LogFolder, LogBrowse, LogDefault, LogDetails, LogLatest,
     LogOpenFolder, LogClear, DiagText, DiagRefresh, DiagCopy,
     HelpAutoRun = 470, HelpText, HelpWin, HelpLayout, HelpPattern, HelpDuplicate, HelpTime, HelpMemory, HelpCache, HelpLog,
-    SectionGeneral = 500, SectionModes, SectionKeys, SectionSaving, SectionMemory, SectionDiagnostics, SectionAbout, SectionPreview, SectionUpdates,
+    SectionGeneral = 500, SectionModes, SectionKeys, SectionSaving, SectionMemory, SectionDiagnostics, SectionAbout, SectionPreview, SectionUpdates, SectionMaintenance,
     PreviewMaster=600, HoverImages, HoverText, PreviewDelay, PreviewClose, PreviewSize, PreviewFade,
     SmoothScroll, ScrollSpeed, ScrollDuration, UpdateInfo, UpdateCheck, UpdateDownload, UpdatePage, UpdateCancel, MainChoice, CompactChoice, RememberSize, LockSize, CompactAnchor, ResetGeometry,
     SettingsBar=670, KeyReset=680, KeyOff=690, KeyStatus=700, NameDate=710, NameTime, NameMillis, NameType, NameNumber, NameDefault, NameSample, NameSuggestions,
     WizardAgain=740, WizardShortcut=743, WizardSkip, UpdateInstall, UpdateFolder,
     PresetRegular=750, PresetScreens, PresetCustom, ShortcutStandard, ShortcutReplace, ShortcutAlternate,
-    ShortcutCustom, SaveManual, SaveAutomatic, WizardEditKey, WizardWarning
+    ShortcutCustom, SaveManual, SaveAutomatic, WizardEditKey, WizardWarning,
+    MaintainClear=770, MaintainReset, MaintainKeep, MaintainPurge, MaintainSize, MaintainNote, MaintainKeepHelp, MaintainPurgeHelp
 };
 constexpr int wizardWidth=1048, wizardHeight=740, wizardHeader=68, wizardBottom=675;
 enum WizardSurface : UINT_PTR { WizardPanel=1, WizardBackdrop, WizardAlert };
@@ -59,7 +60,7 @@ class Options {
     HFONT font{}, heading{}, wizardTitle{}, wizardButtonFont{};
     HBRUSH paper{},backdrop{},recordBrush{};
     COLORREF recordColor{};
-    int tabWidths[9]{};
+    int tabWidths[SectionMaintenance-SectionGeneral+1]{};
     std::vector<unsigned> offered;
     DWORD fragmentStart{}, fragmentEnd{};
     Palette colors{};
@@ -89,6 +90,7 @@ class Options {
             return ticks*1000000/f.QuadPart;
         }
     } layoutTiming,paintTiming;
+    std::optional<bool> fixtureMaintenanceConsent;
     static inline HHOOK redrawHook{};
     static inline HWND observedOptions{};
     static inline unsigned childPaints{},childErases{};
@@ -134,6 +136,8 @@ class Options {
     void group(int page, S title, int x, int y, int width, int height);
     void updateTips();
     void updatePanel();
+    void maintenanceInfo();
+    void maintenanceCommand(int id);
     void paintComboItem(const DRAWITEMSTRUCT&);
     static LRESULT CALLBACK paintCombo(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     void paletteChanged();
@@ -202,8 +206,8 @@ void Options::group(int page, S title, int x, int y, int width, int height) {
     add(page, -2, WC_STATICW, tr(title), SS_LEFT, x+15,y+12,width-30,22);
 }
 void Options::build() {
-    constexpr S sections[]{S::General, S::Modes, S::Shortcuts, S::Saving, S::Performance, S::Diagnostics, S::About, S::PreviewSettings, S::Updates};
-    for (int i = 0; i < 9; ++i)
+    constexpr S sections[]{S::General,S::Modes,S::Shortcuts,S::Saving,S::Performance,S::Diagnostics,S::About,S::PreviewSettings,S::Updates,S::Maintenance};
+    for (int i=0;i<static_cast<int>(std::size(sections));++i)
         control(window, WC_BUTTONW, tr(sections[i]), WS_TABSTOP | BS_OWNERDRAW, SectionGeneral + i);
     tips = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX |
         TTS_NOANIMATE | TTS_NOFADE,
@@ -384,6 +388,21 @@ void Options::build() {
     add(8,UpdateCancel,WC_BUTTONW,tr(S::Cancel),WS_TABSTOP|BS_OWNERDRAW,602,379,117,31);
     add(8,UpdateInstall,WC_BUTTONW,tr(S::UpdateInstall),WS_TABSTOP|BS_OWNERDRAW,31,426,222,31);
     add(8,UpdateFolder,WC_BUTTONW,tr(S::UpdateFolder),WS_TABSTOP|BS_OWNERDRAW,263,426,222,31);
+
+    group(9,S::MaintenanceCache,16,60,352,152);
+    label(9,tr(S::MaintenanceCacheHelp),31,100,321,43);
+    add(9,MaintainSize,WC_STATICW,L"",SS_LEFT,31,144,321,20);
+    add(9,MaintainClear,WC_BUTTONW,tr(S::MaintenanceClear),WS_TABSTOP|BS_OWNERDRAW,31,171,321,29);
+    group(9,S::MaintenanceDefaults,384,60,352,152);
+    label(9,tr(S::MaintenanceDefaultsHelp),399,100,321,60);
+    add(9,MaintainReset,WC_BUTTONW,tr(S::MaintenanceReset),WS_TABSTOP|BS_OWNERDRAW,399,171,321,29);
+    group(9,S::MaintenanceKeepTitle,16,224,352,152);
+    add(9,MaintainKeepHelp,WC_STATICW,L"",SS_LEFT,31,264,321,60);
+    add(9,MaintainKeep,WC_BUTTONW,tr(S::MaintenanceKeep),WS_TABSTOP|BS_OWNERDRAW,31,335,321,29);
+    group(9,S::MaintenancePurge,384,224,352,152);
+    add(9,MaintainPurgeHelp,WC_STATICW,L"",SS_LEFT,399,264,321,60);
+    add(9,MaintainPurge,WC_BUTTONW,tr(S::MaintenancePurge),WS_TABSTOP|BS_OWNERDRAW,399,335,321,29);
+    add(9,MaintainNote,WC_STATICW,L"",SS_LEFT,31,390,688,24);
 
     control(window,WC_BUTTONW,tr(S::Save),WS_TABSTOP | BS_OWNERDRAW,Confirm);
     control(window,WC_BUTTONW,tr(S::Apply),WS_TABSTOP | BS_OWNERDRAW,Apply);
@@ -568,7 +587,7 @@ void Options::layout() {
                 SendMessageW(field.window,CB_SETITEMHEIGHT,0,MulDiv(26,dpi,96));
             }
         }
-        if (!wizard) for (int id=SectionGeneral;id<=SectionUpdates;++id)
+        if (!wizard) for (int id=SectionGeneral;id<=SectionMaintenance;++id)
             tabWidths[id-SectionGeneral]=MulDiv(measureText(font,controlText(GetDlgItem(window,id))),96,dpi)+15;
         updateTips();
     }
@@ -576,7 +595,7 @@ void Options::layout() {
     ChildLayout batch(window);
     auto place=[&](int id,int x,int y,int w,int h){batch.place(GetDlgItem(window,id),x,y,w,h,dpi);};
     int x=16,y=12;
-    if (!wizard) for (int id=SectionGeneral;id<=SectionUpdates;++id) {
+    if (!wizard) for (int id=SectionGeneral;id<=SectionMaintenance;++id) {
         int w=tabWidths[id-SectionGeneral];
         if (x+w>width-15 && x>16) { x=16; y+=37; }
         place(id,x,y,w,31);
@@ -586,6 +605,7 @@ void Options::layout() {
     int bottom=0;
     for (const auto& group:groups)
         if (group.page==selectedPage) bottom=std::max(bottom,static_cast<int>(group.bounds.bottom));
+    if (selectedPage==9) bottom=414;
     const int offset=wizard?0:header-58;
     const int footer=wizard?58:52;
     if (wizard) bottom=wizardBottom;
@@ -597,7 +617,8 @@ void Options::layout() {
     for (auto& field:fields) {
         const int fy=field.y+offset-scroll;
         const int actual=field.combo?29:field.h;
-        const bool shown=field.page==selectedPage && fy>=header && fy+actual<=height-footer-2;
+        const bool hasText=GetDlgCtrlID(field.window)!=MaintainNote || GetWindowTextLengthW(field.window)>0;
+        const bool shown=hasText && field.page==selectedPage && fy>=header && fy+actual<=height-footer-2;
         if (!shown) {
             if (field.placedDpi) batch.place(field.window,0,0,0,0,dpi,false);
             field.placedDpi=0;
@@ -659,6 +680,7 @@ void Options::fill() {
     memoryStats();
     if (selectedPage == 5) diagnostics();
     if (selectedPage == 8) updatePanel();
+    if (selectedPage == 9) maintenanceInfo();
 }
 Settings Options::values() {
     auto v = draft;
@@ -788,12 +810,63 @@ void Options::updatePanel() {
     EnableWindow(GetDlgItem(window,UpdateCheck),app.updateConfigured()&&!app.updateRunning());
     EnableWindow(GetDlgItem(window,UpdateDownload),app.downloadAvailable());
     EnableWindow(GetDlgItem(window,UpdatePage),app.releaseAvailable()&&!app.updateRunning());
-    EnableWindow(GetDlgItem(window,UpdateCancel),app.updateRunning());
+    EnableWindow(GetDlgItem(window,UpdateCancel),app.updateCancellable());
     SetDlgItemTextW(window,UpdateInstall,tr(app.packagePortable()?S::UpdateOpenZip:S::UpdateInstall));
     EnableWindow(GetDlgItem(window,UpdateInstall),app.packageAvailable());
     EnableWindow(GetDlgItem(window,UpdateFolder),app.packageAvailable());
     if (app.updateDownloading() && selectedPage==8) SetTimer(window,67,180,nullptr);
     else KillTimer(window,67);
+}
+void Options::maintenanceInfo() {
+    const auto size=std::wstring(tr(S::MaintenanceCacheSize))+L"  "+std::to_wstring(app.cacheBytes())+L" "+tr(S::MaintenanceBytes);
+    SetDlgItemTextW(window,MaintainSize,size.c_str());
+    const bool available=!installedUninstaller().empty();
+    std::error_code ec;
+    const auto unavailable=fs::is_regular_file(fs::path(modulePath()).parent_path()/L"installed.flag",ec)?
+        S::MaintenanceNoUninstaller:S::MaintenancePortable;
+    EnableWindow(GetDlgItem(window,MaintainKeep),available);
+    EnableWindow(GetDlgItem(window,MaintainPurge),available);
+    SetDlgItemTextW(window,MaintainKeepHelp,tr(available?S::MaintenanceKeepHelp:unavailable));
+    SetDlgItemTextW(window,MaintainPurgeHelp,tr(available?S::MaintenancePurgeHelp:unavailable));
+}
+void Options::maintenanceCommand(int id) {
+    if (id==MaintainKeep || id==MaintainPurge) {
+        const auto uninstaller=installedUninstaller();
+        if (uninstaller.empty()) return;
+        const auto args=id==MaintainKeep?L"/MODE=keep-settings /NORESTART":L"/MODE=purge /NORESTART";
+#ifdef CS_UI_FIXTURE
+        if (fixtureMaintenanceConsent) {
+            writeUnicode(uninstaller.parent_path()/L"QaConfig"/L"uninstall-launch.txt",uninstaller.native()+L"\n"+args);
+            return;
+        }
+#endif
+        const auto result=ShellExecuteW(window,L"open",uninstaller.c_str(),args,uninstaller.parent_path().c_str(),SW_SHOWNORMAL);
+        if (reinterpret_cast<INT_PTR>(result)<=32) throw Error(tr(S::MaintenanceLaunchFailed));
+        return;
+    }
+    const bool cache=id==MaintainClear;
+    bool confirmed=false;
+#ifdef CS_UI_FIXTURE
+    if (fixtureMaintenanceConsent) confirmed=*fixtureMaintenanceConsent;
+    else
+#endif
+        confirmed=MessageBoxW(window,tr(cache?S::MaintenanceClearConfirm:S::MaintenanceResetConfirm),tr(S::Maintenance),
+                              MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)==IDYES;
+    if (!confirmed) return;
+    if (cache) {
+        const auto freed=app.clearCache();
+        const auto note=std::wstring(tr(S::MaintenanceCacheFreed))+L"  "+std::to_wstring(freed)+L" "+tr(S::MaintenanceBytes);
+        SetDlgItemTextW(window,MaintainNote,note.c_str());
+        maintenanceInfo();
+    } else {
+        std::wstring error;
+        if (!app.resetSettings(error)) throw Error(std::move(error));
+        draft=app.settings;
+        fill();
+        paletteChanged();
+        SetDlgItemTextW(window,MaintainNote,tr(S::MaintenanceResetDone));
+    }
+    layout();
 }
 void Options::diagnostics() {
     auto info = inspectJournal();
@@ -1050,10 +1123,12 @@ void Options::paintButton(const DRAWITEMSTRUCT& item) {
     const bool active = id == SectionGeneral + selectedPage;
     const bool primary = id == Confirm;
     const bool over = (item.itemState & ODS_SELECTED) || hovered(item.hwndItem);
+    const bool deleting=id==MaintainKeep || id==MaintainPurge;
+    const bool danger=deleting && !(item.itemState&ODS_DISABLED) && !(colors.back==colors.paper && colors.ink==colors.border);
     const bool helpButton = id >= HelpAutoRun && id <= HelpLog;
     const bool inGroup = helpButton || id == Browse || id == AppFolder || id == Reset ||
         (id >= LogBrowse && id <= DiagCopy) || (id>=UpdateCheck && id<=UpdateCancel) ||
-        id==WizardAgain || id==UpdateInstall || id==UpdateFolder;
+        id==WizardAgain || id==UpdateInstall || id==UpdateFolder || (id>=MaintainClear && id<=MaintainPurge);
     RECT r = item.rcItem;
     HDC dc = item.hDC;
     FillRect(dc, &r, inGroup ? paper : backdrop);
@@ -1067,14 +1142,22 @@ void Options::paintButton(const DRAWITEMSTRUCT& item) {
     SetDCBrushColor(dc, primary ? colors.accent : active ? colors.selected : over ? colors.hover : colors.paper);
     SetDCPenColor(dc, primary ? colors.accent : active ? colors.selected : colors.border);
     const int radius = MulDiv(helpButton ? 21 : 9, dpi, 96);
+    if (danger) {
+        const bool dark=GetRValue(colors.paper)<128;
+        SetDCBrushColor(dc,dark?(over?RGB(92,46,52):RGB(68,38,43)):(over?RGB(251,220,223):RGB(253,235,237)));
+        SetDCPenColor(dc,dark?RGB(133,74,79):RGB(220,166,170));
+    }
     RoundRect(dc,r.left,r.top,r.right,r.bottom,radius,radius);
     COLORREF foreground = primary ? (GetRValue(colors.accent) < 50 ? RGB(255,255,255) : RGB(17,33,55)) :
                          active ? colors.accentText : colors.ink;
     std::optional<Glyph> glyph;
+    if (danger) foreground=GetRValue(colors.paper)<128?RGB(253,199,201):RGB(143,47,55);
     if (helpButton) glyph=Glyph::Help;
     else if (id==Browse || id==LogBrowse || id==LogOpenFolder || id==AppFolder) glyph=Glyph::Folder;
     else if (id==Confirm) glyph=wizard?Glyph::Check:Glyph::Save;
     else if (id==UpdateCheck || id==UpdateDownload) glyph=Glyph::Download;
+    else if (deleting) glyph=Glyph::Exit;
+    else if (id==MaintainClear || id==MaintainReset) glyph=Glyph::Refresh;
     const bool iconOnly=wizard && (id==Browse || id==WizardEditKey);
     if (id==WizardEditKey) putText(dc,L"✎",r,DT_CENTER|DT_SINGLELINE|DT_VCENTER,
         item.itemState&ODS_DISABLED?colors.muted:foreground);
@@ -1358,6 +1441,7 @@ void Options::paintPage(HDC dc) {
 }
 LRESULT Options::dispatch(UINT msg, WPARAM w, LPARAM l) {
 #ifdef CS_UI_FIXTURE
+    if (msg==WM_APP+120) { fixtureMaintenanceConsent=w!=0; return 1; }
     if (msg==WM_APP+116) {
         switch (w) {
         case 0:
@@ -1547,7 +1631,7 @@ LRESULT Options::dispatch(UINT msg, WPARAM w, LPARAM l) {
                 SetDlgItemTextW(window,KeyOpen+index,keyLabel(draft.keys[index]).c_str());
                 return 0;
             }
-            if (LOWORD(w) >= SectionGeneral && LOWORD(w) <= SectionUpdates) {
+            if (LOWORD(w) >= SectionGeneral && LOWORD(w) <= SectionMaintenance) {
                 selectedPage = LOWORD(w) - SectionGeneral;
                 if (selectedPage!=8) KillTimer(window,67);
                 scroll = 0;
@@ -1555,6 +1639,7 @@ LRESULT Options::dispatch(UINT msg, WPARAM w, LPARAM l) {
                 if (selectedPage == 4) memoryStats();
                 if (selectedPage == 5) diagnostics();
                 if (selectedPage == 8) updatePanel();
+                if (selectedPage == 9) maintenanceInfo();
                 return 0;
             }
             switch (LOWORD(w)) {
@@ -1580,7 +1665,8 @@ LRESULT Options::dispatch(UINT msg, WPARAM w, LPARAM l) {
                 SetDlgItemTextW(window,ResetGeometry,tr(S::ResetPending));
                 InvalidateRect(GetDlgItem(window,ResetGeometry),nullptr,FALSE);
                 return 0;
-            case Reset: draft=Settings::defaults(); draft.setupComplete=app.settings.setupComplete; fill(); return 0;
+            case Reset: case MaintainClear: case MaintainReset: case MaintainKeep: case MaintainPurge:
+                maintenanceCommand(LOWORD(w)); return 0;
             case AppFolder: openFolder(fs::path(modulePath()).parent_path()); return 0;
             case LogBrowse: case LogDefault: case LogLatest: case LogOpenFolder:
             case LogClear: case DiagRefresh: case DiagCopy: diagnosticCommand(LOWORD(w)); return 0;

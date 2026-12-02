@@ -99,7 +99,9 @@ try {
     if ($PreviousExe) {
         Copy-Item -LiteralPath $previous.FullName -Destination (Join-Path $second ClipboardSaver.exe) -Force
         Run-Setup $second en 'language-only-upgrade'
-        Require ((Get-Content -LiteralPath $migrated -Raw) -match '(?m)^setupComplete=1\r?$') 'Language-only legacy installation will reopen the wizard.'
+        $completed = (Get-Content -LiteralPath $migrated -Raw) -match '(?m)^setupComplete=1\r?$'
+        $predatesOnboarding = [version]$previous.VersionInfo.ProductVersion -lt [version]'1.3.0'
+        Require ($completed -eq $predatesOnboarding) 'Upgrade did not preserve the expected onboarding state.'
     }
     $unins = Get-ChildItem -LiteralPath $second -Filter 'unins*.exe' | Select-Object -First 1
     $p = Start-Process -FilePath $unins.FullName -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru -WindowStyle Hidden
