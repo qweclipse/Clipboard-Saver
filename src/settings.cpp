@@ -55,7 +55,8 @@ class Options {
     App& app;
     HWND owner,window{},tips{}, track{},suggestions{},recordField{};
     UINT dpi = 96;
-    int scroll = 0, selectedPage = 0, header = 58;
+    int scroll=0, selectedPage=0, header=58;
+    int pageWidth{},pageBottom{},pageExtent{},maxScroll{};
     UINT fontDpi{};
     HFONT font{}, heading{}, wizardTitle{}, wizardButtonFont{};
     HBRUSH paper{},backdrop{},recordBrush{};
@@ -117,6 +118,9 @@ class Options {
     void setWizardPreset(int preset);
     void finishWizard(bool skip);
     void layout();
+    void placePage(ChildLayout& batch);
+    void updateScrollRange();
+    void updatePage(int position,bool pageChanged=false);
     void fill();
     void updateTree();
     void showSuggestions(bool verifyFocus=true);
@@ -172,8 +176,9 @@ public:
 };
 
 HWND Options::add(int page, int id, const wchar_t* cls, const wchar_t* labelText, DWORD style, int x, int y, int w, int h) {
-    HWND child = control(window, cls, labelText, style|WS_CLIPSIBLINGS, id);
-    fields.push_back({child,page,x,y,w,h,lstrcmpiW(cls,WC_COMBOBOXW)==0,id==-2});
+    const bool combo=lstrcmpiW(cls,WC_COMBOBOXW)==0;
+    HWND child=control(window,cls,labelText,style|WS_CLIPSIBLINGS|(combo?WS_CLIPCHILDREN:0),id);
+    fields.push_back({child,page,x,y,w,h,combo,id==-2});
     return child;
 }
 void Options::label(int page, const wchar_t* text, int x, int y, int w, int h) {
@@ -204,7 +209,8 @@ void Options::hint(int page, int id, int x, int y) {
 
 void Options::group(int page, S title, int x, int y, int width, int height) {
     groups.push_back({page, {x,y,x+width,y+height}});
-    add(page, -2, WC_STATICW, tr(title), SS_LEFT, x+15,y+12,width-30,22);
+    const int titleSpace=title==S::FolderStructure?55:30;
+    add(page,-2,WC_STATICW,tr(title),SS_LEFT,x+15,y+12,width-titleSpace,22);
 }
 void Options::build() {
     constexpr S sections[]{S::General,S::Modes,S::Shortcuts,S::Saving,S::Performance,S::Diagnostics,S::About,S::PreviewSettings,S::Updates,S::Maintenance};
@@ -313,7 +319,7 @@ void Options::build() {
     label(4,tr(S::PreviewPolicy),397,232,323,79);
 
     group(5,S::LogSettings,16,60,720,230);
-    checkbox(5,Logging,tr(S::LogEnabled),31,101,286);
+    checkbox(5,Logging,tr(S::LogEnabled),31,101,270);
     hint(5,HelpLog,311,101);
     label(5,tr(S::LogLevel),386,108,94);
     combo(5,LogLevelBox,482,101,237,{L"ERROR",L"WARN",L"INFO",L"DEBUG"});
@@ -334,7 +340,7 @@ void Options::build() {
     group(6,S::About,16,60,720,298);
     auto versionLabel = std::wstring(tr(S::AppTitle)) + L" " + version + L" · x64";
     label(6,versionLabel.c_str(),31,102,675);
-    label(6,tr(S::AboutDescription),31,136,670,66);
+    label(6,tr(S::AboutDescription),31,136,670,53);
     label(6,tr(S::Executable),31,194,675);
     add(6,Module,WC_EDITW,modulePath().c_str(),WS_BORDER | WS_TABSTOP | ES_READONLY | ES_AUTOHSCROLL,
         31,218,688,29);
@@ -348,21 +354,21 @@ void Options::build() {
     checkbox(7,HoverImages,tr(S::HoverImages),31,129,320);
     checkbox(7,HoverText,tr(S::HoverText),31,160,320);
     checkbox(7,PreviewFade,tr(S::PreviewFade),31,191,320);
-    label(7,tr(S::PreviewDelay),31,229,200);
+    label(7,tr(S::PreviewDelay),31,229,192);
     HWND delay=add(7,PreviewDelay,WC_COMBOBOXW,L"",WS_TABSTOP|CBS_DROPDOWN|WS_VSCROLL,233,223,119,205);
     SetWindowSubclass(delay,paintCombo,1,reinterpret_cast<DWORD_PTR>(this));
     for (auto preset:{L"200",L"350",L"500",L"750",L"1000"})
         SendMessageW(delay,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(preset));
-    label(7,tr(S::PreviewClose),31,267,215);
+    label(7,tr(S::PreviewClose),31,267,192);
     add(7,PreviewClose,WC_EDITW,L"",WS_BORDER|WS_TABSTOP|ES_NUMBER,233,263,119,27);
-    label(7,tr(S::PreviewWidthOption),31,303,200);
+    label(7,tr(S::PreviewWidthOption),31,303,192);
     add(7,PreviewSize,WC_EDITW,L"",WS_BORDER|WS_TABSTOP|ES_NUMBER,233,299,119,27);
     label(7,tr(S::PreviewHelp),31,343,318,70);
     group(7,S::ScrollOptions,382,60,354,230);
     checkbox(7,SmoothScroll,tr(S::SmoothScroll),397,98,325);
-    label(7,tr(S::ScrollSpeed),397,138,200);
+    label(7,tr(S::ScrollSpeed),397,138,196);
     add(7,ScrollSpeed,WC_EDITW,L"",WS_BORDER|WS_TABSTOP|ES_NUMBER,602,133,116,27);
-    label(7,tr(S::ScrollDuration),397,177,200);
+    label(7,tr(S::ScrollDuration),397,177,196);
     add(7,ScrollDuration,WC_EDITW,L"",WS_BORDER|WS_TABSTOP|ES_NUMBER,602,172,116,27);
     label(7,tr(S::ScrollHelp),397,216,323,60);
 
@@ -415,10 +421,16 @@ void Options::wizardChoice(int id,S text,int x,int y,int width,int height,bool f
     auto child=add(0,id,WC_BUTTONW,tr(text),BS_AUTORADIOBUTTON|(first?WS_GROUP|WS_TABSTOP:0),
                    x,y,width,height);
     SetWindowSubclass(child,paintCheckbox,1,reinterpret_cast<DWORD_PTR>(this));
+    if (id>=PresetRegular && id<=PresetCustom) trackHover(child);
 }
 void Options::selectWizardChoice(int first,int last,int selected) {
-    CheckRadioButton(window,first,last,selected);
-    for (int id=first;id<=last;++id) InvalidateRect(GetDlgItem(window,id),nullptr,FALSE);
+    for (int id=first;id<=last;++id) {
+        const UINT state=id==selected?BST_CHECKED:BST_UNCHECKED;
+        if (IsDlgButtonChecked(window,id)==state) continue;
+        const auto child=GetDlgItem(window,id);
+        SendMessageW(child,BM_SETCHECK,state,0);
+        InvalidateRect(child,nullptr,FALSE);
+    }
 }
 int Options::selectedWizardChoice(int first,int last) const {
     for (int id=first;id<=last;++id) if (IsDlgButtonChecked(window,id)==BST_CHECKED) return id;
@@ -446,19 +458,19 @@ void Options::buildWizard() {
 
     groups.push_back({0,{38,206,687,370}});
     title(S::SetupKeys,54,213,615);
-    caption(S::SetupKeysDetail,54,236,615);
+    caption(S::SetupKeysDetail,54,236,615,18);
     wizardChoice(ShortcutStandard,S::SetupStandardKey,56,255,612,24,true);
     wizardChoice(ShortcutReplace,S::SetupReplaceKey,56,279,612,24);
     wizardChoice(ShortcutAlternate,S::SetupAlternateKey,56,303,612,24);
     wizardChoice(ShortcutCustom,S::SetupOwnKey,56,327,162,28);
     auto captureField=add(0,KeyOpen,WC_EDITW,L"",WS_GROUP|WS_TABSTOP|ES_READONLY|ES_AUTOHSCROLL,222,332,174,19);
     SetWindowSubclass(captureField,capture,1,reinterpret_cast<DWORD_PTR>(this));
-    add(0,WizardEditKey,WC_BUTTONW,tr(S::SetupEditKey),WS_TABSTOP|BS_OWNERDRAW,401,326,37,30);
+    add(0,WizardEditKey,WC_BUTTONW,tr(S::SetupEditKey),WS_TABSTOP|BS_OWNERDRAW,401,328,37,26);
     wizardLabel(KeyStatus,L"",56,355,612,14,WizardPanel);
 
     groups.push_back({0,{38,382,687,562}});
     title(S::SetupSaving,54,389,615);
-    caption(S::SetupSavingDetail,54,412,615);
+    caption(S::SetupSavingDetail,54,412,615,18);
     wizardChoice(SaveManual,S::SetupManual,56,432,612,25,true);
     wizardChoice(SaveAutomatic,S::SetupAutomatic,56,457,612,25);
     auto imageChoice=add(0,AutoImages,WC_BUTTONW,tr(S::SetupImages),WS_GROUP|WS_TABSTOP|BS_AUTOCHECKBOX,90,484,176,24);
@@ -601,7 +613,7 @@ void Options::layout() {
         updateTips();
     }
     hideSuggestions();
-    ChildLayout batch(window);
+    ChildLayout batch(window,ChildRedraw::AfterBatch);
     auto place=[&](int id,int x,int y,int w,int h){batch.place(GetDlgItem(window,id),x,y,w,h,dpi);};
     int x=16,y=12;
     if (!wizard) for (int id=SectionGeneral;id<=SectionMaintenance;++id) {
@@ -611,36 +623,13 @@ void Options::layout() {
         x+=w+6;
     }
     header=wizard?wizardHeader:y+46;
-    int bottom=0;
-    for (const auto& group:groups)
-        if (group.page==selectedPage) bottom=std::max(bottom,static_cast<int>(group.bounds.bottom));
-    if (selectedPage==9) bottom=414;
-    const int offset=wizard?0:header-58;
     const int footer=wizard?58:52;
-    if (wizard) bottom=wizardBottom;
-    const int maxScroll=std::max(0,bottom+offset+(wizard?footer+2:63)-height);
+    pageWidth=width;
+    pageBottom=height-footer-2;
+    updateScrollRange();
     scroll=std::clamp(scroll,0,maxScroll);
-    const int page=std::max(1,height-header-footer-1);
-    batch.place(track,width,header,15,page,dpi,maxScroll>0);
-    auto scale=[&](int v){return MulDiv(v,width,wizard?wizardWidth-15:752);};
-    for (auto& field:fields) {
-        const int fy=field.y+offset-scroll;
-        const int actual=field.combo?29:field.h;
-        const bool hasText=GetDlgCtrlID(field.window)!=MaintainNote || GetWindowTextLengthW(field.window)>0;
-        const bool allowed=GetDlgCtrlID(field.window)!=SystemSettings || app.clipboardHistoryState()==HistoryState::Disabled;
-        const bool shown=allowed && hasText && field.page==selectedPage && fy>=header && fy+actual<=height-footer-2;
-        if (!shown) {
-            if (field.placedDpi) batch.place(field.window,0,0,0,0,dpi,false);
-            field.placedDpi=0;
-            continue;
-        }
-        RECT bounds{scale(field.x),fy,scale(field.w),field.h};
-        if (field.placedDpi!=dpi || !EqualRect(&bounds,&field.placed)) {
-            batch.place(field.window,bounds.left,bounds.top,bounds.right,bounds.bottom,dpi);
-            field.placed=bounds;
-            field.placedDpi=dpi;
-        }
-    }
+    pageExtent=std::max(1,height-header-footer-1);
+    placePage(batch);
     if (wizard) {
         place(Confirm,width-190,height-48,184,38);
         place(WizardSkip,width-317,height-48,115,38);
@@ -650,8 +639,56 @@ void Options::layout() {
         place(Cancel,width-126,height-43,110,31);
     }
     batch.apply();
-    updateScrollbar(track,maxScroll+page,page,scroll);
+    updateScrollbar(track,maxScroll+pageExtent,pageExtent,scroll);
     InvalidateRect(window,nullptr,FALSE);
+}
+
+void Options::placePage(ChildLayout& batch) {
+    batch.place(track,pageWidth,header,15,pageExtent,dpi,maxScroll>0);
+    const int offset=wizard?0:header-58;
+    const auto scale=[&](int px){return MulDiv(px,pageWidth,wizard?wizardWidth-15:752);};
+    for (auto& field:fields) {
+        const int y=field.y+offset-scroll;
+        const int id=GetDlgCtrlID(field.window);
+        const bool shown=field.page==selectedPage && y>=header &&
+            y+(field.combo?29:field.h)<=pageBottom &&
+            (id!=MaintainNote || GetWindowTextLengthW(field.window)>0) &&
+            (id!=SystemSettings || app.clipboardHistoryState()==HistoryState::Disabled);
+        if (!shown) {
+            if (field.placedDpi) batch.place(field.window,0,0,0,0,dpi,false);
+            field.placedDpi=0;
+            continue;
+        }
+        const int x=scale(field.x);
+        const RECT bounds{x,y,scale(field.x+field.w)-x,field.h};
+        if (field.placedDpi!=dpi || !EqualRect(&bounds,&field.placed)) {
+            batch.place(field.window,bounds.left,bounds.top,bounds.right,bounds.bottom,dpi);
+            field.placed=bounds;
+            field.placedDpi=dpi;
+        }
+    }
+}
+void Options::updateScrollRange() {
+    int bottom=selectedPage==9?414:0;
+    for (const auto& group:groups)
+        if (group.page==selectedPage) bottom=std::max(bottom,static_cast<int>(group.bounds.bottom));
+    maxScroll=std::max(0,wizard?wizardBottom-pageBottom:bottom+header-49-pageBottom);
+}
+void Options::updatePage(int position,bool pageChanged) {
+    if (pageChanged) updateScrollRange();
+    position=std::clamp(position,0,maxScroll);
+    if (position==scroll && !pageChanged) return;
+    hideSuggestions();
+    scroll=position;
+    // Changing pages only hides or shows controls; scrolling translates visible controls.
+    ChildLayout batch(window,pageChanged?ChildRedraw::Native:ChildRedraw::AfterBatch);
+    placePage(batch);
+    batch.apply();
+    updateScrollbar(track,maxScroll+pageExtent,pageExtent,scroll);
+    RECT client{};
+    GetClientRect(window,&client);
+    const RECT content{0,MulDiv(header,dpi,96),client.right,MulDiv(pageBottom+2,dpi,96)};
+    InvalidateRect(window,&content,FALSE);
 }
 
 void Options::fill() {
@@ -1132,7 +1169,9 @@ void Options::paintButton(const DRAWITEMSTRUCT& item) {
     const int id = static_cast<int>(item.CtlID);
     const bool active = id == SectionGeneral + selectedPage;
     const bool primary = id == Confirm;
-    const bool over = (item.itemState & ODS_SELECTED) || hovered(item.hwndItem);
+    const bool enabled=(item.itemState&ODS_DISABLED)==0;
+    const bool pressed=enabled && (item.itemState&ODS_SELECTED);
+    const bool over=enabled && hovered(item.hwndItem);
     const bool deleting=id==MaintainKeep || id==MaintainPurge;
     const bool danger=deleting && !(item.itemState&ODS_DISABLED) && !(colors.back==colors.paper && colors.ink==colors.border);
     const bool helpButton = id >= HelpAutoRun && id <= HelpLog;
@@ -1149,8 +1188,10 @@ void Options::paintButton(const DRAWITEMSTRUCT& item) {
         int i = MulDiv(20,dpi,96);
         InflateRect(&r,-(r.right-r.left-i)/2,-(r.bottom-r.top-i)/2);
     }
-    SetDCBrushColor(dc, primary ? colors.accent : active ? colors.selected : over ? colors.hover : colors.paper);
-    SetDCPenColor(dc, primary ? colors.accent : active ? colors.selected : colors.border);
+    const auto face=pressed?colors.pressed:active?colors.selected:primary?colors.accent:
+        over?colors.hover:colors.paper;
+    SetDCBrushColor(dc,face);
+    SetDCPenColor(dc,active || primary?colors.accent:colors.border);
     const int radius = MulDiv(helpButton ? 21 : 9, dpi, 96);
     if (danger) {
         const bool dark=GetRValue(colors.paper)<128;
@@ -1158,7 +1199,7 @@ void Options::paintButton(const DRAWITEMSTRUCT& item) {
         SetDCPenColor(dc,dark?RGB(133,74,79):RGB(220,166,170));
     }
     RoundRect(dc,r.left,r.top,r.right,r.bottom,radius,radius);
-    COLORREF foreground = primary ? (GetRValue(colors.accent) < 50 ? RGB(255,255,255) : RGB(17,33,55)) :
+    COLORREF foreground = primary ? (GetRValue(face) < 80 ? RGB(255,255,255) : RGB(17,33,55)) :
                          active ? colors.accentText : colors.ink;
     std::optional<Glyph> glyph;
     if (danger) foreground=GetRValue(colors.paper)<128?RGB(253,199,201):RGB(143,47,55);
@@ -1179,10 +1220,7 @@ void Options::paintButton(const DRAWITEMSTRUCT& item) {
     }
     if (!helpButton && !iconOnly) putText(dc,controlText(item.hwndItem),r,DT_CENTER|DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS,
         item.itemState & ODS_DISABLED ? colors.muted : foreground);
-    if (item.itemState & ODS_FOCUS) {
-        InflateRect(&r, -3, -3);
-        DrawFocusRect(dc, &r);
-    }
+    if (item.itemState&ODS_FOCUS) paintFocus(item.hwndItem,dc,item.rcItem,colors,dpi);
     SelectObject(dc, oldFont);
     SelectObject(dc, pen);
     SelectObject(dc, brush);
@@ -1197,7 +1235,8 @@ void Options::updateTips() {
 void Options::paintComboItem(const DRAWITEMSTRUCT& item) {
     auto dc = item.hDC;
     auto rect = item.rcItem;
-    const bool selected = (item.itemState & ODS_SELECTED) && !(item.itemState & ODS_COMBOBOXEDIT);
+    if (item.itemState&ODS_COMBOBOXEDIT) return;
+    const bool selected=(item.itemState&ODS_SELECTED)!=0;
     cs::fill(dc,rect,selected ? colors.selected : colors.paper);
     if (item.itemID == static_cast<UINT>(-1)) return;
     const auto size = SendMessageW(item.hwndItem,CB_GETLBTEXTLEN,item.itemID,0);
@@ -1210,59 +1249,81 @@ void Options::paintComboItem(const DRAWITEMSTRUCT& item) {
     auto previous = SelectObject(dc,font);
     putText(dc,text,rect,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS,selected ? colors.accentText : colors.ink);
     SelectObject(dc,previous);
-    if ((item.itemState & ODS_FOCUS) && selected) DrawFocusRect(dc,&rect);
+    if ((item.itemState & ODS_FOCUS) && selected) paintFocus(item.hwndItem,dc,item.rcItem,colors,dpi);
 }
-LRESULT CALLBACK Options::paintCombo(HWND child, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR data) {
-    auto result = DefSubclassProc(child,msg,w,l);
-    if (msg == WM_NCDESTROY) { RemoveWindowSubclass(child,paintCombo,id); return result; }
-    if (msg != WM_PAINT && msg != WM_PRINTCLIENT) return result;
-    auto& self = *reinterpret_cast<Options*>(data);
-    COMBOBOXINFO info{sizeof info};
-    if (!GetComboBoxInfo(child,&info)) return result;
-    HDC dc = msg == WM_PAINT ? GetDC(child) : reinterpret_cast<HDC>(w);
-    if (!dc) return result;
-    if (self.wizard) {
-        const auto dp=[&](int n){return MulDiv(n,self.dpi,96);};
-        RECT bounds{};
-        GetClientRect(child,&bounds);
-        bounds.bottom=info.rcButton.bottom+dp(2);
-        cs::fill(dc,bounds,self.colors.back);
-        rounded(dc,bounds,dp(10),self.colors.paper,GetFocus()==child?self.colors.accent:self.colors.border);
-        drawIcon(dc,Glyph::Open,dp(8),(bounds.bottom-dp(15))/2,dp(15),self.colors.muted);
-        drawIcon(dc,Glyph::Down,bounds.right-dp(22),(bounds.bottom-dp(14))/2,dp(14),self.colors.muted);
-        const auto previous=SelectObject(dc,self.font);
-        putText(dc,controlText(child),{dp(31),0,bounds.right-dp(24),bounds.bottom},
-                DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS,self.colors.ink);
-        SelectObject(dc,previous);
-        if (msg==WM_PAINT) ReleaseDC(child,dc);
+LRESULT CALLBACK Options::paintCombo(HWND child,UINT msg,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR data) {
+    auto& self=*reinterpret_cast<Options*>(data);
+    if (msg==WM_NCDESTROY) RemoveWindowSubclass(child,paintCombo,id);
+    if (msg==WM_MOUSEWHEEL && !SendMessageW(child,CB_GETDROPPEDSTATE,0,0))
+        return SendMessageW(self.window,msg,w,l);
+    if (msg==WM_CTLCOLOREDIT || msg==WM_CTLCOLORSTATIC) {
+        const auto dc=reinterpret_cast<HDC>(w);
+        SetTextColor(dc,self.colors.ink);
+        SetBkColor(dc,self.colors.paper);
+        return reinterpret_cast<LRESULT>(self.paper);
+    }
+    if (msg==WM_ERASEBKGND) return 1;
+    if (msg!=WM_PAINT && msg!=WM_PRINTCLIENT) {
+        const auto result=DefSubclassProc(child,msg,w,l);
+        if (msg==WM_SETFOCUS || msg==WM_KILLFOCUS || msg==WM_UPDATEUISTATE || msg==CB_SETCURSEL)
+            InvalidateRect(child,nullptr,FALSE);
         return result;
     }
-    auto arrow = info.rcButton;
-    cs::fill(dc,arrow,self.colors.paper);
-    const int size = MulDiv(14,self.dpi,96);
-    drawIcon(dc,Glyph::Down,(arrow.left+arrow.right-size)/2,(arrow.top+arrow.bottom-size)/2,size,self.colors.muted);
+    PAINTSTRUCT ps{};
+    auto dc=msg==WM_PAINT?BeginPaint(child,&ps):reinterpret_cast<HDC>(w);
+    auto paint=dc;
+    auto buffer=msg==WM_PAINT && !IsRectEmpty(&ps.rcPaint)
+        ?BeginBufferedPaint(dc,&ps.rcPaint,BPBF_COMPATIBLEBITMAP,nullptr,&paint):nullptr;
     RECT bounds{};
     GetClientRect(child,&bounds);
-    if (bounds.bottom > arrow.bottom+5) bounds.bottom = arrow.bottom+3;
-    auto pen = SelectObject(dc,GetStockObject(DC_PEN));
-    auto brush = SelectObject(dc,GetStockObject(NULL_BRUSH));
-    SetDCPenColor(dc,GetFocus() == child ? self.colors.accent : self.colors.border);
-    Rectangle(dc,bounds.left,bounds.top,bounds.right,bounds.bottom);
-    SelectObject(dc,brush);
-    SelectObject(dc,pen);
-    if (msg == WM_PAINT) ReleaseDC(child,dc);
-    return result;
+    const auto dp=[&](int n){return MulDiv(n,self.dpi,96);};
+    const auto& colors=self.colors;
+    const bool editable=(GetWindowLongPtrW(child,GWL_STYLE)&3)==CBS_DROPDOWN;
+    COMBOBOXINFO info{sizeof info};
+    GetComboBoxInfo(child,&info);
+    const auto border=GetFocus()==child || GetFocus()==info.hwndItem?colors.accent:colors.border;
+    if (editable) {
+        // The native edit is a child window. Limit the custom frame to the collapsed control.
+        cs::fill(paint,bounds,colors.paper);
+        auto pen=SelectObject(paint,GetStockObject(DC_PEN));
+        auto brush=SelectObject(paint,GetStockObject(NULL_BRUSH));
+        SetDCPenColor(paint,border);
+        Rectangle(paint,bounds.left,bounds.top,bounds.right,bounds.bottom);
+        SelectObject(paint,brush);
+        SelectObject(paint,pen);
+    } else {
+        cs::fill(paint,bounds,self.wizard?colors.back:colors.paper);
+        rounded(paint,bounds,dp(self.wizard?10:6),colors.paper,border);
+        if (self.wizard) drawIcon(paint,Glyph::Open,dp(8),(bounds.bottom-dp(15))/2,dp(15),colors.muted);
+        const auto font=SelectObject(paint,self.font);
+        putText(paint,controlText(child),{dp(self.wizard?31:6),0,bounds.right-dp(24),bounds.bottom},
+            DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS,IsWindowEnabled(child)?colors.ink:colors.muted);
+        SelectObject(paint,font);
+    }
+    drawIcon(paint,Glyph::Down,bounds.right-dp(21),(bounds.bottom-dp(14))/2,dp(14),colors.muted);
+    if (buffer) EndBufferedPaint(buffer,TRUE);
+    if (msg==WM_PAINT) EndPaint(child,&ps);
+    return 0;
 }
 LRESULT CALLBACK Options::paintCheckbox(HWND child, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR data) {
-    auto& self = *reinterpret_cast<Options*>(data);
-    if (self.wizard && (msg==WM_MOUSEMOVE || msg==WM_MOUSELEAVE)) {
-        TRACKMOUSEEVENT track{sizeof track,TME_LEAVE,child,0};
-        if (msg==WM_MOUSEMOVE) TrackMouseEvent(&track);
+    auto& self=*reinterpret_cast<Options*>(data);
+    if (msg==WM_ERASEBKGND) return 1;
+    if (msg==WM_ENABLE) {
         InvalidateRect(child,nullptr,FALSE);
+        return 0;
     }
-    if (msg != WM_PAINT && msg != WM_PRINTCLIENT) return DefSubclassProc(child, msg, w, l);
+    if (msg!=WM_PAINT && msg!=WM_PRINTCLIENT && msg!=WM_PRINT) {
+        const auto result=DefSubclassProc(child,msg,w,l);
+        if (msg==WM_SETFOCUS || msg==WM_KILLFOCUS || msg==WM_UPDATEUISTATE ||
+                msg==BM_SETSTATE || msg==BM_SETCHECK)
+            InvalidateRect(child,nullptr,FALSE);
+        return result;
+    }
     PAINTSTRUCT paint{};
-    auto dc = msg == WM_PAINT ? BeginPaint(child, &paint) : reinterpret_cast<HDC>(w);
+    auto target=msg==WM_PAINT?BeginPaint(child,&paint):reinterpret_cast<HDC>(w);
+    auto dc=target;
+    auto buffer=msg==WM_PAINT && !IsRectEmpty(&paint.rcPaint)
+        ?BeginBufferedPaint(target,&paint.rcPaint,BPBF_COMPATIBLEBITMAP,nullptr,&dc):nullptr;
     RECT bounds{};
     GetClientRect(child, &bounds);
     const auto scale = [&self](int value) { return MulDiv(value, self.dpi, 96); };
@@ -1279,7 +1340,9 @@ LRESULT CALLBACK Options::paintCheckbox(HWND child, UINT msg, WPARAM w, LPARAM l
     int x=0,y=(bounds.bottom-scale(17))/2;
     auto indicatorBackground=background;
     if (preset) {
-        indicatorBackground=checked?self.colors.selected:hovered(child)?self.colors.hover:self.colors.paper;
+        const bool pressed=enabled && (SendMessageW(child,BM_GETSTATE,0,0)&BST_PUSHED);
+        indicatorBackground=pressed?self.colors.pressed:checked?self.colors.selected:
+            enabled && hovered(child)?self.colors.hover:self.colors.paper;
         rounded(dc,bounds,scale(12),indicatorBackground,checked?self.colors.accent:self.colors.border);
         x=bounds.right-scale(23);
         y=scale(10);
@@ -1319,11 +1382,15 @@ LRESULT CALLBACK Options::paintCheckbox(HWND child, UINT msg, WPARAM w, LPARAM l
             putText(dc,label,bounds,DT_WORDBREAK|DT_EDITCONTROL|DT_END_ELLIPSIS,enabled?self.colors.ink:self.colors.muted);
         }
     }
-    if (GetFocus() == child) { InflateRect(&bounds,-2,-2); DrawFocusRect(dc,&bounds); }
+    if (GetFocus()==child) {
+        GetClientRect(child,&bounds);
+        paintFocus(child,dc,bounds,self.colors,self.dpi);
+    }
     SelectObject(dc, oldFont);
     SelectObject(dc, oldPen);
     SelectObject(dc, oldBrush);
-    if (msg == WM_PAINT) EndPaint(child, &paint);
+    if (buffer) EndBufferedPaint(buffer,TRUE);
+    if (msg==WM_PAINT) EndPaint(child,&paint);
     return 0;
 }
 COLORREF Options::wizardAlertColor() const {
@@ -1395,7 +1462,7 @@ void Options::paintPage(HDC dc) {
         const auto dp=[&](int n){return MulDiv(n,dpi,96);};
         const LONG footer = rect.bottom-dp(wizard?58:52);
         cs::fill(dc,{0,footer,rect.right,footer+1},colors.border);
-        const auto scaledX = [&](LONG pos) { return MulDiv(pos,rect.right-dp(15),wizard?wizardWidth-15:752); };
+        const auto scaledX = [&](LONG pos) { return dp(MulDiv(pos,pageWidth,wizard?wizardWidth-15:752)); };
         const auto scaledY = [&](LONG pos) { return dp(pos+(wizard?0:header-58)-scroll); };
         if (wizard) {
             const auto previous=SelectObject(dc,wizardTitle);
@@ -1412,8 +1479,6 @@ void Options::paintPage(HDC dc) {
             IntersectClipRect(dc,0,MulDiv(header,dpi,96),rect.right,footer);
             for (const auto& g : groups) if (g.page == selectedPage) {
                 const LONG top = scaledY(g.bounds.top), bottom = scaledY(g.bounds.bottom);
-                const int contentTop = MulDiv(header,dpi,96);
-                if (top < contentTop && bottom - contentTop < MulDiv(48,dpi,96)) continue;
                 rounded(dc,{scaledX(g.bounds.left),top,scaledX(g.bounds.right),bottom},
                         MulDiv(13,dpi,96),colors.paper,colors.border);
             }
@@ -1471,6 +1536,71 @@ LRESULT Options::dispatch(UINT msg, WPARAM w, LPARAM l) {
             redrawHook=nullptr;
             observedOptions=nullptr;
             return childErases;
+        case 7: {
+            // Inspect the damage in the same dispatch as a wheel step, before Windows consumes it.
+            const int before=scroll;
+            SendMessageW(window,WM_MOUSEWHEEL,MAKEWPARAM(0,static_cast<WORD>(-120)),0);
+            RECT damage{}, client{};
+            GetClientRect(window,&client);
+            return scroll!=before && GetUpdateRect(window,&damage,FALSE) &&
+                damage.top==MulDiv(header,dpi,96) && damage.bottom==MulDiv(pageBottom+2,dpi,96);
+        }
+        case 8: {
+            const auto child=GetDlgItem(window,SectionGeneral+(selectedPage?0:1));
+            const auto hidden=SendMessageW(child,WM_QUERYUISTATE,0,0)&UISF_HIDEFOCUS;
+            if (hidden) SendMessageW(child,WM_UPDATEUISTATE,MAKEWPARAM(UIS_CLEAR,UISF_HIDEFOCUS),0);
+            const auto screen=GetDC(window);
+            const auto canvas=CreateCompatibleDC(screen);
+            const auto bitmap=CreateCompatibleBitmap(screen,512,88);
+            if (!canvas || !bitmap) {
+                if (canvas) DeleteDC(canvas);
+                if (bitmap) DeleteObject(bitmap);
+                ReleaseDC(window,screen);
+                return 0;
+            }
+            const auto old=SelectObject(canvas,bitmap);
+            DRAWITEMSTRUCT item{};
+            item.hwndItem=child;
+            item.CtlID=GetDlgCtrlID(child);
+            item.hDC=canvas;
+            GetClientRect(child,&item.rcItem);
+            const int x=MulDiv(3,dpi,96), y=item.rcItem.bottom/2;
+            paintButton(item);
+            const auto normal=GetPixel(canvas,x,y);
+            item.itemState=ODS_FOCUS;
+            paintButton(item);
+            const auto focused=GetPixel(canvas,x,y);
+            item.itemState=0;
+            unsigned selected=0;
+            for (int tab=SectionGeneral;tab<=SectionMaintenance;++tab) {
+                item.CtlID=tab;
+                item.hwndItem=GetDlgItem(window,tab);
+                GetClientRect(item.hwndItem,&item.rcItem);
+                paintButton(item);
+                if (GetPixel(canvas,MulDiv(8,dpi,96),MulDiv(4,dpi,96))==colors.selected)
+                    selected|=1u<<(tab-SectionGeneral);
+            }
+            SelectObject(canvas,old);
+            DeleteObject(bitmap);
+            DeleteDC(canvas);
+            ReleaseDC(window,screen);
+            if (hidden) SendMessageW(child,WM_UPDATEUISTATE,MAKEWPARAM(UIS_SET,UISF_HIDEFOCUS),0);
+            return (focused==colors.accent && focused!=normal?1:0) |
+                (selected==(1u<<selectedPage)?2:0);
+        }
+        case 9: {
+            const auto child=GetDlgItem(window,wizard?PresetScreens:SectionGeneral);
+            SendMessageW(child,WM_MOUSELEAVE,0,0);
+            ValidateRect(child,nullptr);
+            SendMessageW(child,WM_MOUSEMOVE,0,MAKELPARAM(10,10));
+            const bool entered=hovered(child) && GetUpdateRect(child,nullptr,FALSE);
+            ValidateRect(child,nullptr);
+            for (int x=11;x<=50;++x) SendMessageW(child,WM_MOUSEMOVE,0,MAKELPARAM(x,10));
+            const bool steady=hovered(child) && !GetUpdateRect(child,nullptr,FALSE);
+            SendMessageW(child,WM_MOUSELEAVE,0,0);
+            const bool left=!hovered(child) && GetUpdateRect(child,nullptr,FALSE);
+            return (entered?1:0)|(steady?2:0)|(left?4:0);
+        }
         }
     }
 #endif
@@ -1525,24 +1655,21 @@ LRESULT Options::dispatch(UINT msg, WPARAM w, LPARAM l) {
         return 0;
     }
     case styledScroll:
-        if (reinterpret_cast<HWND>(l)==track) { scroll=static_cast<int>(w); layout(); }
+        if (reinterpret_cast<HWND>(l)==track) updatePage(static_cast<int>(w));
         return 0;
-    case WM_VSCROLL: {
+    case WM_VSCROLL:
         switch (LOWORD(w)) {
-        case SB_LINEUP: scroll -= 24; break;
-        case SB_LINEDOWN: scroll += 24; break;
-        case SB_PAGEUP: scroll -= 68; break;
-        case SB_PAGEDOWN: scroll += 68; break;
-        case SB_TOP: scroll=0; break;
-        case SB_BOTTOM: scroll=100000; break;
-        default: return 0;
+        case SB_LINEUP: updatePage(scroll-24); break;
+        case SB_LINEDOWN: updatePage(scroll+24); break;
+        case SB_PAGEUP: updatePage(scroll-68); break;
+        case SB_PAGEDOWN: updatePage(scroll+68); break;
+        case SB_TOP: updatePage(0); break;
+        case SB_BOTTOM: updatePage(maxScroll); break;
         }
-        layout();
         return 0;
-    }
-    case WM_MOUSEWHEEL: scroll -= GET_WHEEL_DELTA_WPARAM(w) / 4; layout(); return 0;
+    case WM_MOUSEWHEEL: updatePage(scroll-GET_WHEEL_DELTA_WPARAM(w)/4); return 0;
     case WM_KEYDOWN:
-        if (w == VK_PRIOR || w == VK_NEXT) { scroll += w == VK_PRIOR ? -70 : 70; layout(); return 0; }
+        if (w==VK_PRIOR || w==VK_NEXT) { updatePage(scroll+(w==VK_PRIOR?-70:70)); return 0; }
         break;
     case WM_SETTINGCHANGE: case WM_SYSCOLORCHANGE: paletteChanged(); return 0;
     case WM_TIMER: if (w==67) { updatePanel(); return 0; } break;
@@ -1558,7 +1685,7 @@ LRESULT Options::dispatch(UINT msg, WPARAM w, LPARAM l) {
         EndPaint(window,&ps);
         return 0;
     }
-    case WM_CTLCOLORSTATIC: case WM_CTLCOLOREDIT: case WM_CTLCOLORLISTBOX: {
+    case WM_CTLCOLORBTN: case WM_CTLCOLORSTATIC: case WM_CTLCOLOREDIT: case WM_CTLCOLORLISTBOX: {
         auto dc = reinterpret_cast<HDC>(w);
         const auto child=reinterpret_cast<HWND>(l);
         const int id=GetDlgCtrlID(child);
@@ -1648,10 +1775,13 @@ LRESULT Options::dispatch(UINT msg, WPARAM w, LPARAM l) {
                 return 0;
             }
             if (LOWORD(w) >= SectionGeneral && LOWORD(w) <= SectionMaintenance) {
-                selectedPage = LOWORD(w) - SectionGeneral;
+                const int next=LOWORD(w)-SectionGeneral;
+                if (next==selectedPage) { updatePage(0); return 0; }
+                InvalidateRect(GetDlgItem(window,SectionGeneral+selectedPage),nullptr,FALSE);
+                selectedPage=next;
+                InvalidateRect(GetDlgItem(window,SectionGeneral+selectedPage),nullptr,FALSE);
                 if (selectedPage!=8) KillTimer(window,67);
-                scroll = 0;
-                layout();
+                updatePage(0,true);
                 if (selectedPage == 4) memoryStats();
                 if (selectedPage == 5) diagnostics();
                 if (selectedPage == 8) updatePanel();

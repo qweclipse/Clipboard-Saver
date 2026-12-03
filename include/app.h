@@ -57,17 +57,21 @@ void drawIcon(HDC dc, Glyph glyph, int x, int y, int size, COLORREF color);
 HBITMAP iconBitmap(Glyph glyph,int size,COLORREF color);
 int measureText(HFONT font, std::wstring_view value);
 bool hovered(HWND window);
+void trackHover(HWND window);
+void paintFocus(HWND window,HDC dc,RECT bounds,const Palette& palette,UINT dpi);
 RECT cardBounds(RECT row, UINT dpi);
 RECT cardAction(RECT card,UINT dpi,int action,bool compact);
 RECT cardThumbnail(RECT card,UINT dpi,bool compact,bool image);
 void styleScrollbar(HWND window,const Palette& palette);
 void updateScrollbar(HWND window,int content,int page,int position);
+enum class ChildRedraw { Native, AfterBatch };
 class ChildLayout {
-    struct Child { HWND window; RECT bounds; UINT flags; };
+    struct Child { HWND window; RECT bounds, exposed; UINT flags; };
     HWND parent;
+    ChildRedraw redraw;
     std::vector<Child> children;
 public:
-    explicit ChildLayout(HWND parent) : parent(parent) {}
+    explicit ChildLayout(HWND parent,ChildRedraw redraw=ChildRedraw::Native) : parent(parent),redraw(redraw) {}
     void place(HWND child,int x,int y,int width,int height,UINT dpi,bool shown=true);
     void apply();
 };

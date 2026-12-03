@@ -7,7 +7,7 @@
 
 namespace cs {
 namespace {
-LRESULT CALLBACK buttonHover(HWND button, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR tracked) {
+LRESULT CALLBACK buttonPaint(HWND button, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR) {
     if (msg==WM_ERASEBKGND) return 1;
     if (msg==WM_PAINT || msg==WM_PRINTCLIENT) {
         PAINTSTRUCT ps{};
@@ -32,16 +32,31 @@ LRESULT CALLBACK buttonHover(HWND button, UINT msg, WPARAM w, LPARAM l, UINT_PTR
         if (msg==WM_PAINT) EndPaint(button,&ps);
         return 0;
     }
-    if (msg == WM_MOUSEMOVE && !tracked) {
-        TRACKMOUSEEVENT mouse{sizeof mouse, TME_LEAVE, button, 0};
-        TrackMouseEvent(&mouse);
-        SetWindowSubclass(button, buttonHover, id, 1);
-        InvalidateRect(button, nullptr, FALSE);
-    } else if (msg == WM_MOUSELEAVE) {
-        SetWindowSubclass(button, buttonHover, id, 0);
-        InvalidateRect(button, nullptr, FALSE);
-    } else if (msg == WM_NCDESTROY) RemoveWindowSubclass(button, buttonHover, id);
-    return DefSubclassProc(button, msg, w, l);
+    if (msg==WM_NCDESTROY) RemoveWindowSubclass(button,buttonPaint,id);
+    const auto result=DefSubclassProc(button,msg,w,l);
+    if (msg==WM_SETFOCUS || msg==WM_KILLFOCUS || msg==WM_UPDATEUISTATE)
+        InvalidateRect(button,nullptr,FALSE);
+    return result;
+}
+LRESULT CALLBACK hoverTrack(HWND control,UINT msg,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR inside) {
+    if (msg==WM_MOUSEMOVE && !inside && IsWindowEnabled(control)) {
+        TRACKMOUSEEVENT event{sizeof event,TME_LEAVE,control,0};
+#ifdef CS_UI_FIXTURE
+        const bool tracking=!fixtureDwm() || TrackMouseEvent(&event); // Off-screen tests supply the leave message.
+#else
+        const bool tracking=TrackMouseEvent(&event)!=FALSE;
+#endif
+        if (tracking) {
+            SetWindowSubclass(control,hoverTrack,id,1);
+            InvalidateRect(control,nullptr,FALSE);
+        }
+    } else if (inside && (msg==WM_MOUSELEAVE || (msg==WM_SHOWWINDOW && !w) || (msg==WM_ENABLE && !w))) {
+        SetWindowSubclass(control,hoverTrack,id,0);
+        InvalidateRect(control,nullptr,FALSE);
+    } else if (msg==WM_NCDESTROY) RemoveWindowSubclass(control,hoverTrack,id);
+    // The custom hover is already drawn. Native tracking is only needed for a captured press.
+    if (msg==WM_MOUSELEAVE || (msg==WM_MOUSEMOVE && !(w&MK_LBUTTON) && GetCapture()!=control)) return 0;
+    return DefSubclassProc(control,msg,w,l);
 }
 }
 
@@ -101,13 +116,34 @@ void paintHistoryIndicator(const DRAWITEMSTRUCT& item, HistoryState state, const
 HWND control(HWND host, const wchar_t* cls, const wchar_t* label, DWORD style, int id, DWORD ex) {
     auto window = CreateWindowExW(ex, cls, label, WS_CHILD | WS_VISIBLE | style, 0, 0, 0, 0,
         host, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), GetModuleHandleW(nullptr), nullptr);
-    if (window && wcscmp(cls, WC_BUTTONW) == 0 && (style & BS_TYPEMASK) == BS_OWNERDRAW)
-        SetWindowSubclass(window, buttonHover, 1, 0);
+    if (window && wcscmp(cls,WC_BUTTONW)==0 && (style&BS_TYPEMASK)==BS_OWNERDRAW) {
+        SetWindowSubclass(window,buttonPaint,1,0);
+        trackHover(window);
+    }
     return window;
+}
+void trackHover(HWND window) {
+    SetWindowSubclass(window,hoverTrack,1,0);
 }
 bool hovered(HWND window) {
     DWORD_PTR on{};
-    return GetWindowSubclass(window, buttonHover, 1, &on) && on != 0;
+    return GetWindowSubclass(window,hoverTrack,1,&on) && on!=0;
+}
+void paintFocus(HWND window,HDC dc,RECT bounds,const Palette& palette,UINT dpi) {
+    if (SendMessageW(window,WM_QUERYUISTATE,0,0)&UISF_HIDEFOCUS) return;
+    InflateRect(&bounds,-MulDiv(3,dpi,96),-MulDiv(3,dpi,96));
+    if (IsRectEmpty(&bounds)) return;
+    if (palette.back==palette.paper && palette.ink==palette.border) {
+        DrawFocusRect(dc,&bounds);
+        return;
+    }
+    const auto pen=SelectObject(dc,GetStockObject(DC_PEN));
+    const auto brush=SelectObject(dc,GetStockObject(NULL_BRUSH));
+    SetDCPenColor(dc,palette.accent);
+    const int radius=MulDiv(7,dpi,96);
+    RoundRect(dc,bounds.left,bounds.top,bounds.right,bounds.bottom,radius,radius);
+    SelectObject(dc,brush);
+    SelectObject(dc,pen);
 }
 std::wstring controlText(HWND window) {
     std::wstring text(GetWindowTextLengthW(window) + 1, L'\0');
@@ -286,14 +322,12 @@ void App::draw(const DRAWITEMSTRUCT& item) {
     }
     auto old = SelectObject(dc, font);
     if (item.CtlID==SystemSettings) {
-        const bool over=(item.itemState&ODS_SELECTED) || hovered(item.hwndItem);
+        const auto face=(item.itemState&ODS_SELECTED)?palette.pressed:
+            hovered(item.hwndItem)?palette.hover:palette.paper;
         fill(dc,rect,palette.back);
-        rounded(dc,rect,px(7),over?palette.hover:palette.paper,palette.border);
+        rounded(dc,rect,px(7),face,palette.border);
         putText(dc,tr(S::HistoryEnable),rect,DT_CENTER|DT_VCENTER|DT_SINGLELINE,palette.ink);
-        if (item.itemState&ODS_FOCUS) {
-            InflateRect(&rect,-px(3),-px(3));
-            DrawFocusRect(dc,&rect);
-        }
+        if (item.itemState&ODS_FOCUS) paintFocus(item.hwndItem,dc,rect,palette,dpi);
         SelectObject(dc,old);
         return;
     }
@@ -301,12 +335,14 @@ void App::draw(const DRAWITEMSTRUCT& item) {
         const bool side = item.CtlID >= All && item.CtlID <= Recent;
         const bool active = (item.CtlID == Manual && !settings.automatic) ||
             (item.CtlID == Automatic && settings.automatic) || (side && static_cast<int>(item.CtlID) == category);
-        const bool highlight = (item.itemState & ODS_SELECTED) || hovered(item.hwndItem);
-        const auto surface = side ? palette.sidebar : palette.back;
+        const bool pressed=(item.itemState&ODS_SELECTED)!=0;
+        const bool highlight=hovered(item.hwndItem);
+        const auto surface=side?palette.sidebar:palette.back;
         fill(dc,rect,surface);
-        if (active || highlight || (!side && item.CtlID >= Refresh))
-            rounded(dc,rect,px(10),active ? palette.selected : highlight ? palette.hover : palette.paper,
-                    active || side ? (active ? palette.selected : palette.hover) : palette.border);
+        if (active || pressed || highlight || (!side && item.CtlID>=Refresh)) {
+            const auto face=pressed?palette.pressed:active?palette.selected:highlight?palette.hover:palette.paper;
+            rounded(dc,rect,px(10),face,active?palette.selected:side?face:palette.border);
+        }
         Glyph glyph = Glyph::Clipboard;
         switch (item.CtlID) {
         case Automatic: glyph = Glyph::Cloud; break;
@@ -329,10 +365,7 @@ void App::draw(const DRAWITEMSTRUCT& item) {
             putText(dc,controlText(item.hwndItem),label,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS,
                     active ? palette.accentText : palette.ink);
         }
-        if (item.itemState & ODS_FOCUS) {
-            InflateRect(&rect,-px(3),-px(3));
-            DrawFocusRect(dc,&rect);
-        }
+        if (item.itemState&ODS_FOCUS) paintFocus(item.hwndItem,dc,rect,palette,dpi);
         SelectObject(dc,old);
         return;
     }
@@ -417,7 +450,7 @@ void App::draw(const DRAWITEMSTRUCT& item) {
     }
     if (item.itemState & ODS_FOCUS && !selected) {
         InflateRect(&rect,-px(3),-px(3));
-        DrawFocusRect(dc,&rect);
+        paintFocus(list,dc,rect,palette,dpi);
     }
     SelectObject(dc,old);
 }

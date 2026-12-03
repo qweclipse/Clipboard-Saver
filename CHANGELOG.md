@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.3
+
+- Scoped Settings scrolling to the content area and made child control repainting explicit after each layout batch.
+- Fixed overlapping Settings and wizard controls at different dimensions and DPI values.
+- Stabilized hover and pressed states on buttons and presets. Added a themed keyboard focus outline with the system outline retained in high contrast.
+- Buffered collapsed combo boxes and preset/checkbox rendering.
+
 ## 1.3.2
 
 - Added a Windows clipboard history indicator to the main window, compact window and first-run setup. The Enable button opens Windows Settings.

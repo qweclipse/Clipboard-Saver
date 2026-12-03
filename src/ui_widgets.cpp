@@ -22,7 +22,8 @@ void ChildLayout::place(HWND child,int x,int y,int width,int height,UINT dpi,boo
             flags|=SWP_NOSIZE;
         else flags|=SWP_NOCOPYBITS;
     }
-    children.push_back({child,bounds,flags});
+    if (redraw==ChildRedraw::AfterBatch) flags|=SWP_NOREDRAW|SWP_NOCOPYBITS;
+    children.push_back({child,bounds,wasShown?old:RECT{},flags});
 }
 void ChildLayout::apply() {
     if (children.empty()) return;
@@ -32,10 +33,16 @@ void ChildLayout::apply() {
         batch=DeferWindowPos(batch,child.window,nullptr,r.left,r.top,r.right-r.left,r.bottom-r.top,child.flags);
         if (!batch) break;
     }
-    if (batch && EndDeferWindowPos(batch)) return;
-    for (const auto& child:children) {
+    if (!batch || !EndDeferWindowPos(batch)) for (const auto& child:children) {
         const auto& r=child.bounds;
         SetWindowPos(child.window,nullptr,r.left,r.top,r.right-r.left,r.bottom-r.top,child.flags);
+    }
+    if (redraw==ChildRedraw::Native) return;
+    // Repaint the exposed parent and moved controls after the final sibling geometry is in place.
+    for (const auto& child:children) {
+        if (!IsRectEmpty(&child.exposed)) InvalidateRect(parent,&child.exposed,FALSE);
+        if (!(child.flags&SWP_HIDEWINDOW))
+            RedrawWindow(child.window,nullptr,nullptr,RDW_INVALIDATE|RDW_FRAME|RDW_ALLCHILDREN);
     }
 }
 namespace {
@@ -69,7 +76,7 @@ struct Track {
         r.left=(bounds.right-width)/2;
         r.right=r.left+width;
         rounded(dc,r,width,active?colors.muted:colors.border,active?colors.muted:colors.border);
-        if (GetFocus()==hwnd && bounds.bottom>3) DrawFocusRect(dc,&bounds);
+        if (GetFocus()==hwnd) paintFocus(hwnd,dc,bounds,colors,dpi);
     }
     void change(HWND hwnd,int value) const {
         SendMessageW(GetParent(hwnd),styledScroll,std::clamp(value,0,limit()),reinterpret_cast<LPARAM>(hwnd));

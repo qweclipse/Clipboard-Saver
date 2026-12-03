@@ -9,6 +9,8 @@ param(
     [switch]$WizardProfile,
     [switch]$UpdateProfile,
     [switch]$HistoryProfile,
+    [switch]$RenderProfile,
+    [switch]$RenderBaseline,
     [switch]$MaintenanceProfile,
     [string]$RestartFrom,
     [string]$Iscc
@@ -158,6 +160,29 @@ public static class FixtureWindow {
             }
         } finally { ReleaseDC(IntPtr.Zero,dc); }
         return new[]{seen,white};
+    }
+    [DllImport("user32")] static extern IntPtr GetWindow(IntPtr window,uint command);
+    [DllImport("user32")] static extern int GetDlgCtrlID(IntPtr window);
+    [DllImport("user32")] static extern bool RedrawWindow(IntPtr window,IntPtr rect,IntPtr region,uint flags);
+    public static void Flush(IntPtr window) { RedrawWindow(window,IntPtr.Zero,IntPtr.Zero,0x180); }
+    public static string Position(IntPtr window) {
+        if (!GetWindowRect(window,out Rect r)) return "";
+        return r.Left + "," + r.Top + "," + r.Right + "," + r.Bottom;
+    }
+    public static string[] Overlaps(IntPtr window) {
+        var children=new System.Collections.Generic.List<IntPtr>();
+        var collisions=new System.Collections.Generic.List<string>();
+        for (var child=GetWindow(window,5); child!=IntPtr.Zero; child=GetWindow(child,2)) {
+            if (!IsWindowVisible(child) || !GetWindowRect(child,out Rect r) || r.Right<=r.Left || r.Bottom<=r.Top)
+                continue;
+            foreach (var peer in children) {
+                if (GetWindowRect(peer,out Rect p) &&
+                    p.Left<r.Right && p.Right>r.Left && p.Top<r.Bottom && p.Bottom>r.Top)
+                    collisions.Add(GetDlgCtrlID(peer)+"/"+GetDlgCtrlID(child)+" "+Position(peer)+" "+Position(child));
+            }
+            children.Add(child);
+        }
+        return collisions.ToArray();
     }
     public static uint Gdi(IntPtr process) { return GetGuiResources(process,0); }
     public static int Width(IntPtr window) {
@@ -318,6 +343,11 @@ $result = [ordered]@{}
 $p = $null
 $main = [IntPtr]::Zero
 try {
+    if ($RenderProfile) {
+        . (Join-Path $PSScriptRoot 'render-fixture.ps1')
+        $result | ConvertTo-Json -Depth 8 | Tee-Object -FilePath $Report
+        return
+    }
     if ($HistoryProfile) {
         foreach ($lang in 0,1) {
             $tag = if ($lang) { 'en-light' } else { 'ru-dark' }

@@ -299,7 +299,7 @@ LRESULT Viewer::dispatch(UINT msg,WPARAM w,LPARAM l) {
         rounded(item.hDC,r,MulDiv(6,dpi,96),(item.itemState&ODS_SELECTED)?p.selected:p.back,p.border);
         auto previous=SelectObject(item.hDC,font);
         putText(item.hDC,controlText(item.hwndItem),r,DT_CENTER|DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS,p.ink);
-        if (item.itemState&ODS_FOCUS) { InflateRect(&r,-3,-3); DrawFocusRect(item.hDC,&r); }
+        if (item.itemState&ODS_FOCUS) paintFocus(item.hwndItem,item.hDC,r,p,dpi);
         SelectObject(item.hDC,previous);
         return TRUE;
     }
